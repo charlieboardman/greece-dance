@@ -246,6 +246,7 @@ $("login").addEventListener("submit", (event) => {
     event.target.reset(); $("login").hidden = true; $("workspace").hidden = false; $("logout").hidden = false;
     status("Loading the latest map content…");
     await initialize();
+    if ($("status").textContent === "Loading the latest map content…") status("");
   });
 });
 $("logout").addEventListener("click", () => {
