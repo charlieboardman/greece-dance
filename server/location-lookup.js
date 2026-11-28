@@ -8,44 +8,44 @@ const SETTLEMENT_TYPES = new Set(["Q486972", "Q515", "Q532", "Q3957"]);
 const PLACE_TYPES = new Set([...SETTLEMENT_TYPES, "Q23442", "Q56061", "Q8502", "Q39816", "Q4421"]);
 const WIKI_PLACE = /^(?:village|town|city|community|human settlement|settlement|suburb|municipal(?:ity| unit)|island|region|valley|mountain|forest|place in|οικισμός|χωριό|πόλη|κοινότητα|δήμος|νησί|περιοχή|κωμόπολη)(?=\s|$)/iu;
 
-// Generous search windows, NOT administrative borders. Historical research areas
-// deliberately extend beyond modern Greece. Unknown/new regions use the whole area.
+// Single broad geographic sanity window (Greece + surrounding historical areas:
+// Balkans, Anatolia, Cyprus). User-defined regions/subregions are folk-dance
+// groupings rather than modern borders, so disambiguation relies on proximity
+// to existing mapped villages and optional hints rather than per-region hard
+// exclusions.
 const RESEARCH_AREA = [34, 19, 44.5, 45]; // south, west, north, east
-const AREAS = {
-  "anatoliki-romelia": [41, 23, 44, 29], "asia-minor": [35, 25, 43, 45],
-  cappadokia: [37, 32, 40.5, 37.5], pontos: [39, 33, 43, 44], cyprus: [34, 32, 36, 35.5],
-  "macedonia-northern": [39.8, 20.5, 41.8, 23.5], "macedonia-central": [39.8, 21, 41.8, 24],
-  "macedonia-eastern": [40.3, 22.7, 42, 25], "macedonia-western": [39.5, 20.3, 41.5, 22.5],
-  pieria: [39.7, 21.7, 40.8, 23], thessaloniki: [40, 22, 41.3, 24], thrace: [40, 24, 42.3, 27.5],
-  thessaly: [38.6, 20.8, 40.4, 23.7], epirus: [38.7, 19.5, 40.7, 21.8],
-  attiki: [37.3, 22.6, 38.8, 24.5], peloponnisos: [36, 20.4, 38.7, 23.8],
-  crete: [34.6, 23.2, 36, 26.6], "ionian-islands": [37.5, 19, 40.2, 21.5],
-  "cyclades-islands": [36, 23.5, 38.5, 27], "aegean-islands": [35, 23, 41.3, 28.5],
-  "dodecanese-islands": [35, 26, 37.8, 30], evia: [37.8, 22.7, 39.3, 24.8], sporades: [38.5, 23, 40, 25],
-};
-const COUNTRY_IDS = { GR: "Q41", TR: "Q43", BG: "Q219", CY: "Q229" };
-function allowedCountries(region) {
-  if (region === "anatoliki-romelia") return ["BG"];
-  if (["asia-minor", "cappadokia", "pontos"].includes(region)) return ["TR"];
-  if (region === "cyprus") return ["CY"];
-  return AREAS[region] ? ["GR"] : [];
-}
-function countryFits(entity, region, country) {
-  const allowed = allowedCountries(region);
-  if (!allowed.length) return true;
-  const countries = claims(entity, "P17").map(c => c.id);
-  if (countries.length) return allowed.some(code => countries.includes(COUNTRY_IDS[code]));
-  return !country || allowed.includes(country);
-}
 
-export function inSearchArea(point, region) {
+export function inSearchArea(point) {
   if (!Number.isFinite(point?.latitude) || !Number.isFinite(point?.longitude)) return false;
-  const [south, west, north, east] = AREAS[region] || RESEARCH_AREA;
+  const [south, west, north, east] = RESEARCH_AREA;
   return point.latitude >= south && point.latitude <= north && point.longitude >= west && point.longitude <= east;
 }
 
-const cleanQuery = text => text.normalize("NFKC").replace(/[^\p{L}\p{N}\s'-]/gu, " ").replace(/\s+/gu, " ").trim();
-const fold = text => text.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+export function proximityScore(distanceKm) {
+  if (!Number.isFinite(distanceKm) || distanceKm < 0) return 0;
+  return 50 / (1 + distanceKm / 50);
+}
+
+export function parseWikipediaUrl(text) {
+  if (typeof text !== "string") return null;
+  const trimmed = text.trim();
+  if (!/^https?:\/\//iu.test(trimmed)) return null;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    const match = url.hostname.toLowerCase().match(/^(en|el)(?:\.m)?\.wikipedia\.org$/u);
+    if (!match || !url.pathname.startsWith("/wiki/")) return null;
+    const raw = url.pathname.slice("/wiki/".length);
+    if (!raw) return null;
+    const title = decodeURIComponent(raw).replaceAll("_", " ").trim();
+    return title ? { lang: match[1], title } : null;
+  } catch { return null; }
+}
+
+const cleanQuery = text => String(text || "").normalize("NFKC").replace(/[^\p{L}\p{N}\s'-]/gu, " ").replace(/\s+/gu, " ").trim();
+const fold = text => String(text || "").normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const hasGreek = text => /\p{Script=Greek}/u.test(text || "");
+
 function editDistance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 0; i < a.length; i++) {
@@ -77,6 +77,12 @@ function leadAliasScore(query, title, snippet = "") {
   const names = plain.slice(title.length).match(/^\s*\((.{0,400}?)\)/u)?.[1];
   return names && ` ${fold(names)} `.includes(` ${fold(query)} `) ? .9 : 0;
 }
+function cleanSummary(extract, description = "") {
+  const text = String(extract || "").replace(/\s+/gu, " ").trim();
+  if (!text) return "";
+  const clipped = text.length > 220 ? `${text.slice(0, 217).replace(/\s+\S*$/u, "")}…` : text;
+  return fold(clipped) === fold(description) ? "" : clipped;
+}
 function claims(entity, property) {
   const statements = (entity?.claims?.[property] || []).filter(c => c.rank !== "deprecated" && c.mainsnak?.snaktype !== "novalue" && c.mainsnak?.datavalue);
   const preferred = statements.filter(c => c.rank === "preferred");
@@ -93,14 +99,23 @@ function distance(a, b) {
 
 export class LocationLookupError extends Error {}
 
-export function createLocationLookup({ fetch: request = globalThis.fetch, now = Date.now, timeoutMs = 25000, requestTimeoutMs = 5000, maxRequests = 28 } = {}) {
+export function createLocationLookup({ fetch: request = globalThis.fetch, now = Date.now, timeoutMs = 25000, requestTimeoutMs = 5000, maxRequests = 36 } = {}) {
   const cache = new Map();
   const cooldowns = new Map();
   let active = 0;
 
-  return async function lookup({ query, region, subregion, includeWikipedia = false }, records = []) {
-    const name = cleanQuery(query);
-    if (!name || name.length > 200 || name.split(" ").length > 12) throw new LocationLookupError("Enter a place name of up to 200 characters.");
+  return async function lookup({ query, region, subregion = null, hint = "", greekQuery = "", includeWikipedia = false }, records = []) {
+    if (typeof hint !== "string" || hint.length > 200 || typeof greekQuery !== "string" || greekQuery.length > 200) {
+      throw new LocationLookupError("Search fields must be at most 200 characters.");
+    }
+    const directUrl = parseWikipediaUrl(hint) || parseWikipediaUrl(query);
+    if (!directUrl && /^https?:\/\//iu.test(hint.trim())) {
+      throw new LocationLookupError("Paste an English or Greek Wikipedia article URL (en.wikipedia.org or el.wikipedia.org).");
+    }
+    const name = directUrl ? cleanQuery(query) : cleanQuery(query);
+    if (!directUrl && (!name || name.length > 200 || name.split(" ").length > 12)) {
+      throw new LocationLookupError("Enter a place name of up to 200 characters.");
+    }
     if (active >= 2) throw new LocationLookupError("Location search is busy. Try again shortly, or enter the location manually.");
     active++;
     const signal = AbortSignal.timeout(timeoutMs);
@@ -109,6 +124,17 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
     const warnings = new Set();
     const candidates = [];
     let wikipediaSearched = false;
+    const cleanHint = directUrl ? "" : cleanQuery(hint);
+    const cleanGreek = cleanQuery(greekQuery);
+    const searchNames = [...new Set([name, cleanGreek].filter(Boolean))];
+    const hintTokens = [...new Set(fold(cleanHint).split(" ").filter(t => t.length >= 2))];
+    const bestNameScore = names => Math.max(0, ...searchNames.map(q => nameScore(q, names)));
+    const computeHintBoost = text => {
+      if (!hintTokens.length) return 0;
+      const hay = ` ${fold(text)} `;
+      const matched = hintTokens.filter(t => hay.includes(` ${t}`)).length;
+      return matched ? Math.round((matched / hintTokens.length) * 35) : 0;
+    };
     async function api(endpoint, params) {
       signal.throwIfAborted();
       const url = new URL(endpoint);
@@ -170,44 +196,75 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
       return claims(entity, "P31").some(c => visit(c.id));
     }
     function entityNames(e) {
-      return [e?.labels?.en?.value, e?.labels?.el?.value, ...(e?.aliases?.en || []).map(a => a.value)];
+      return [
+        e?.labels?.en?.value, e?.labels?.el?.value,
+        ...(e?.aliases?.en || []).map(a => a.value),
+        ...(e?.aliases?.el || []).map(a => a.value)
+      ];
     }
     async function addEntities(ids, matches = new Map()) {
       await getEntities(ids);
-      const items = ids.map(id => entities.get(id)).filter(e => e && countryFits(e, region) && points(e).some(p => inSearchArea(p, region)));
+      const items = ids.map(id => entities.get(id)).filter(e => e && points(e).some(p => inSearchArea(p)));
       await stage("Wikidata", () => placeTypes(items));
-      const contextIds = items.flatMap(e => [...claims(e, "P17"), ...claims(e, "P131")].map(c => c.id)).filter(Boolean);
-      await stage("Wikidata", () => getEntities(contextIds));
+      const p131Ids = items.flatMap(e => claims(e, "P131").map(c => c.id)).filter(Boolean);
+      const p17Ids = items.flatMap(e => claims(e, "P17").map(c => c.id)).filter(Boolean);
+      await stage("Wikidata", () => getEntities([...p131Ids, ...p17Ids]));
+      // Walk P131 one more hop (e.g. municipality -> regional unit) for clearer disambiguation.
+      const parentP131Ids = [...new Set(p131Ids.flatMap(id => claims(entities.get(id), "P131").map(c => c.id)).filter(Boolean))].slice(0, 40);
+      if (parentP131Ids.length) await stage("Wikidata", () => getEntities(parentP131Ids));
       for (const e of items) {
-        const score = nameScore(name, [...entityNames(e), matches.get(e.id)]);
+        const score = bestNameScore([...entityNames(e), matches.get(e.id)]);
         if (!isPlace(e) || !score) continue;
         if (new Set(points(e).map(p => `${p.latitude},${p.longitude}`)).size > 1) {
           warnings.add("A Wikidata place had conflicting coordinates and was skipped. Check Wikipedia or enter its location manually.");
           continue;
         }
-        const context = [...claims(e, "P17"), ...claims(e, "P131")].map(c => entities.get(c.id)?.labels?.en?.value).filter(Boolean);
-        for (const point of points(e).filter(p => inSearchArea(p, region))) candidates.push({
+        const immediateAdmin = claims(e, "P131").map(c => entities.get(c.id)).filter(Boolean);
+        const parentAdmin = immediateAdmin.flatMap(a => claims(a, "P131").map(c => entities.get(c.id)).filter(Boolean));
+        const countries = claims(e, "P17").map(c => entities.get(c.id)).filter(Boolean);
+        const context = [...immediateAdmin, ...parentAdmin, ...countries]
+          .map(a => a.labels?.en?.value || a.labels?.el?.value).filter(Boolean);
+        const adminSearchText = [...immediateAdmin, ...parentAdmin, ...countries]
+          .flatMap(a => [a.labels?.en?.value, a.labels?.el?.value]).filter(Boolean).join(" ");
+        const description = [e.descriptions?.en?.value, ...new Set(context)].filter(Boolean).join(" · ");
+        for (const point of points(e).filter(p => inSearchArea(p))) candidates.push({
           id: `${e.id}:${point.latitude}:${point.longitude}`, entityId: e.id,
           name: e.labels?.en?.value || matches.get(e.id) || e.labels?.el?.value || name,
-          greek: e.labels?.el?.value || "", description: [e.descriptions?.en?.value, ...new Set(context)].filter(Boolean).join(" · "),
+          greek: e.labels?.el?.value || "", description, summary: "",
           latitude: point.latitude, longitude: point.longitude, score, settlement: isPlace(e, SETTLEMENT_TYPES),
+          hintText: [e.labels?.en?.value, e.labels?.el?.value, e.descriptions?.en?.value, adminSearchText].filter(Boolean).join(" "),
           source: "Wikidata", url: `https://www.wikidata.org/wiki/${e.id}`
         });
       }
     }
     async function wikidata() {
-      const data = await api(WIKIDATA, { action: "wbsearchentities", search: name, language: "en", uselang: "en", type: "item", limit: "10" });
-      const hits = data.search || [];
-      await addEntities(hits.map(h => h.id), new Map(hits.map(h => [h.id, h.match?.text || h.label])));
+      const queries = [[name, "en", "20"]];
+      if (cleanHint) queries.push([`${name} ${cleanHint}`, "en", "15"]);
+      if (cleanGreek) queries.push([cleanGreek, "el", "15"]);
+      for (const [search, language, limit] of queries) {
+        const data = await api(WIKIDATA, { action: "wbsearchentities", search, language, uselang: "en", type: "item", limit });
+        const hits = data.search || [];
+        await addEntities(hits.map(h => h.id), new Map(hits.map(h => [h.id, h.match?.text || h.label])));
+      }
+      if (cleanHint) {
+        const hinted = await api(WIKIDATA, { action: "query", list: "search", srsearch: `${name} ${cleanHint} haswbstatement:P625`, srnamespace: "0", srlimit: "15" });
+        await addEntities((hinted.query?.search || []).map(h => h.title));
+      }
       // Irrelevant unfiltered hits must not suppress broader search.
       if (!candidates.length || includeWikipedia) {
         for (const query of [name, name.split(" ").map(w => `${w}~2`).join(" ")]) {
-          const result = await api(WIKIDATA, { action: "query", list: "search", srsearch: `${query} haswbstatement:P625`, srnamespace: "0", srlimit: "10" });
+          const result = await api(WIKIDATA, { action: "query", list: "search", srsearch: `${query} haswbstatement:P625`, srnamespace: "0", srlimit: "15" });
           await addEntities((result.query?.search || []).map(h => h.title));
         }
       }
     }
-    const wikiProps = { prop: "coordinates|langlinks|pageprops|description", ppprop: "wikibase_item|disambiguation", coprimary: "primary", coprop: "globe|type|country", colimit: "max", lllang: "el", lllimit: "max" };
+    const wikiProps = {
+      prop: "coordinates|langlinks|pageprops|description|extracts",
+      ppprop: "wikibase_item|disambiguation",
+      coprimary: "primary", coprop: "globe|type|country", colimit: "max",
+      lllang: "el", lllimit: "max",
+      exintro: "1", explaintext: "1", exsentences: "2", exlimit: "max"
+    };
     async function wikiPages(lang, titles) {
       const pages = [];
       for (let i = 0; i < Math.min(titles.length, 80); i += 40) {
@@ -217,8 +274,11 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
       }
       return pages;
     }
-    async function addPages(pages, lang, linkedFromDisambiguation = false) {
-      const located = pages.filter(p => p.pageprops?.disambiguation === undefined && p.coordinates?.some(c => c.primary && (!c.globe || c.globe === "earth") && inSearchArea({ latitude: c.lat, longitude: c.lon }, region)));
+    async function addPages(pages, lang, linkedFromDisambiguation = false, { direct = false } = {}) {
+      const located = pages.filter(p =>
+        p.pageprops?.disambiguation === undefined &&
+        p.coordinates?.some(c => c.primary && (!c.globe || c.globe === "earth") && (direct || inSearchArea({ latitude: c.lat, longitude: c.lon })))
+      );
       // IDs are an exact cross-reference, never a join on a similar place name.
       await stage("Wikidata", async () => {
         await getEntities(located.map(p => p.pageprops?.wikibase_item).filter(Boolean));
@@ -226,37 +286,38 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
       });
       for (const p of located) {
         const entity = entities.get(p.pageprops?.wikibase_item);
-        if (!countryFits(entity, region, p.coordinates[0]?.country) || !(entity ? isPlace(entity) : WIKI_PLACE.test(p.description || ""))) continue;
-        const score = nameScore(name, [p.title, p.redirectTitle, ...entityNames(entity)]) || leadAliasScore(name, p.title, p.snippet) || (linkedFromDisambiguation ? .7 : 0);
+        if (!direct && !(entity ? isPlace(entity) : WIKI_PLACE.test(p.description || ""))) continue;
+        const score = direct
+          ? 1
+          : bestNameScore([p.title, p.redirectTitle, ...entityNames(entity)]) ||
+            leadAliasScore(name, p.title, p.snippet) ||
+            (linkedFromDisambiguation ? .7 : 0);
         if (!score) continue;
-        const point = p.coordinates.find(c => c.primary && (!c.globe || c.globe === "earth") && inSearchArea({ latitude: c.lat, longitude: c.lon }, region));
-        candidates.push({ id: `${lang}:${p.pageid}`, entityId: p.pageprops?.wikibase_item || null,
+        const point = p.coordinates.find(c => c.primary && (!c.globe || c.globe === "earth") && (direct || inSearchArea({ latitude: c.lat, longitude: c.lon })));
+        if (direct && !inSearchArea({ latitude: point.lat, longitude: point.lon })) {
+          warnings.add("This Wikipedia page is outside the usual map research area—check its coordinates carefully.");
+        }
+        const description = p.description || "Geographic place";
+        const summary = cleanSummary(p.extract, description);
+        candidates.push({
+          id: `${lang}:${p.pageid}`, entityId: p.pageprops?.wikibase_item || null,
           name: lang === "en" ? p.title : entity?.labels?.en?.value || p.title,
           greek: lang === "el" ? p.title : p.langlinks?.find(l => l.lang === "el")?.title || "",
-          description: p.description || "Geographic place", latitude: point.lat, longitude: point.lon, score,
+          description, summary, latitude: point.lat, longitude: point.lon, score,
           settlement: entity ? isPlace(entity, SETTLEMENT_TYPES) : /^(village|town|city|community|human settlement|settlement|suburb|οικισμός|χωριό|πόλη)(?=\s|$)/iu.test(p.description || ""),
-          source: lang === "el" ? "Greek Wikipedia" : "Wikipedia", url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replaceAll(" ", "_"))}`
+          hintText: [p.title, p.redirectTitle, description, summary].filter(Boolean).join(" "),
+          source: lang === "el" ? "Greek Wikipedia" : "Wikipedia",
+          url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replaceAll(" ", "_"))}`
         });
       }
     }
-    async function wikipedia() {
-      wikipediaSearched = true;
-      const disambiguation = new Map();
-      for (const query of [name, name.split(" ").map(w => `${w}~2`).join(" ")]) {
-        const data = await api(WIKIPEDIA("en"), { action: "query", list: "search", srsearch: query, srnamespace: "0", srlimit: "10", srprop: "snippet|redirecttitle" });
-        const titles = (data.query?.search || []).map(p => p.title);
-        if (!titles.length) continue;
-        const pages = await wikiPages("en", titles);
-        for (const page of pages) {
-          const hit = data.query.search.find(h => h.title === page.title);
-          page.snippet = hit?.snippet; page.redirectTitle = hit?.redirecttitle;
-        }
-        await addPages(pages, "en");
-        for (const p of pages.filter(p => p.pageprops?.disambiguation !== undefined && nameScore(name, [p.title]))) disambiguation.set(p.pageid, p);
-      }
+    async function traverseDisambiguation(disambiguationPages) {
       // Two disambiguation pages, one level deep, at most 80 linked titles each.
-      for (const page of [...disambiguation.values()].slice(0, 2)) {
-        for (const [lang, title] of [["en", page.title], ["el", page.langlinks?.find(l => l.lang === "el")?.title]]) {
+      for (const page of disambiguationPages.slice(0, 2)) {
+        const targets = page._lang === "el"
+          ? [["el", page.title]]
+          : [["en", page.title], ["el", page.langlinks?.find(l => l.lang === "el")?.title]];
+        for (const [lang, title] of targets) {
           if (!title) continue;
           const data = await api(WIKIPEDIA(lang), { action: "query", titles: title, prop: "links", plnamespace: "0", pllimit: "80" });
           const titles = (data.query?.pages?.[0]?.links || []).map(l => l.title);
@@ -265,22 +326,121 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
         }
       }
     }
+    async function wikipediaDirect() {
+      wikipediaSearched = true;
+      const pages = await wikiPages(directUrl.lang, [directUrl.title]);
+      if (!pages.length) {
+        warnings.add("That Wikipedia page could not be found. Check the URL or try searching by name.");
+        return;
+      }
+      const disambig = pages.filter(p => p.pageprops?.disambiguation !== undefined);
+      if (disambig.length) {
+        warnings.add("That Wikipedia link is a disambiguation page. Choose one of the specific places below.");
+        await traverseDisambiguation(disambig.map(p => ({ ...p, _lang: directUrl.lang })));
+        return;
+      }
+      await addPages(pages, directUrl.lang, false, { direct: true });
+      if (!candidates.length) {
+        warnings.add("That Wikipedia page has no coordinates. Try another article or enter the location manually.");
+      }
+    }
+    async function wikipedia() {
+      wikipediaSearched = true;
+      const disambiguation = new Map();
+      const enQueries = [...new Set([
+        cleanHint ? `${name} ${cleanHint}` : "",
+        name,
+        name.split(" ").map(w => `${w}~2`).join(" ")
+      ].filter(Boolean))];
+      for (const q of enQueries) {
+        const data = await api(WIKIPEDIA("en"), { action: "query", list: "search", srsearch: q, srnamespace: "0", srlimit: "15", srprop: "snippet|redirecttitle" });
+        const titles = (data.query?.search || []).map(p => p.title);
+        if (!titles.length) continue;
+        const pages = await wikiPages("en", titles);
+        for (const page of pages) {
+          const hit = data.query.search.find(h => h.title === page.title);
+          page.snippet = hit?.snippet; page.redirectTitle = hit?.redirecttitle;
+        }
+        await addPages(pages, "en");
+        for (const p of pages.filter(p => p.pageprops?.disambiguation !== undefined && bestNameScore([p.title]))) {
+          disambiguation.set(`en:${p.pageid}`, { ...p, _lang: "en" });
+        }
+      }
+      if (cleanGreek || hasGreek(cleanHint)) {
+        const elQueries = [...new Set([
+          cleanGreek && hasGreek(cleanHint) ? `${cleanGreek} ${cleanHint}` : "",
+          cleanGreek || cleanHint
+        ].filter(Boolean))];
+        for (const q of elQueries) {
+          const data = await api(WIKIPEDIA("el"), { action: "query", list: "search", srsearch: q, srnamespace: "0", srlimit: "15", srprop: "snippet|redirecttitle" });
+          const titles = (data.query?.search || []).map(p => p.title);
+          if (!titles.length) continue;
+          const pages = await wikiPages("el", titles);
+          for (const page of pages) {
+            const hit = data.query.search.find(h => h.title === page.title);
+            page.snippet = hit?.snippet; page.redirectTitle = hit?.redirecttitle;
+          }
+          await addPages(pages, "el");
+          for (const p of pages.filter(p => p.pageprops?.disambiguation !== undefined && bestNameScore([p.title]))) {
+            disambiguation.set(`el:${p.pageid}`, { ...p, _lang: "el" });
+          }
+        }
+      }
+      await traverseDisambiguation([...disambiguation.values()]);
+    }
     try {
-      await stage("Wikidata", wikidata);
-      if (!candidates.length || includeWikipedia) await stage("Wikipedia", wikipedia);
-      const regionPoints = records.filter(r => r.type === "village" && r.metadata.region === region && (!subregion || r.metadata.subregion === subregion)).map(r => r.metadata);
-      const allRegionPoints = regionPoints.length ? regionPoints : records.filter(r => r.type === "village" && r.metadata.region === region).map(r => r.metadata);
+      if (directUrl) {
+        await stage("Wikipedia", wikipediaDirect);
+      } else {
+        await stage("Wikidata", wikidata);
+        if (!candidates.length || includeWikipedia || cleanHint) await stage("Wikipedia", wikipedia);
+      }
+      const hasCoords = r => r.type === "village" && Number.isFinite(r.metadata?.latitude) && Number.isFinite(r.metadata?.longitude);
+      const subregionAnchors = subregion
+        ? records.filter(r => hasCoords(r) && r.metadata.region === region && r.metadata.subregion === subregion)
+        : [];
+      const regionAnchors = records.filter(r => hasCoords(r) && r.metadata.region === region);
+      const anchors = subregionAnchors.length ? subregionAnchors : regionAnchors;
+      const anchorScope = subregionAnchors.length ? "subregion" : "region";
+      const anchorWeight = subregionAnchors.length ? 1 : 0.8;
+
       const unique = new Map();
       for (const c of candidates) {
         const key = c.entityId || c.id;
         const existing = unique.get(key);
         // Keep each provider's coordinates intact; no name-based cross-provider merge.
-        if (!existing || (!existing.greek && c.greek)) unique.set(key, c);
+        if (!existing || (!existing.greek && c.greek) || (!existing.summary && c.summary)) {
+          unique.set(key, existing ? { ...existing, greek: existing.greek || c.greek, summary: existing.summary || c.summary, hintText: `${existing.hintText} ${c.hintText}` } : c);
+        }
       }
-      const rank = c => c.score * 100 + (c.settlement ? 10 : 0) - (allRegionPoints.length ? Math.min(500, ...allRegionPoints.map(p => distance(c, p))) / 10 : 0);
-      const ranked = [...unique.values()].sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name, "en"));
-      return { candidates: ranked.slice(0, 8).map(({ score, settlement, entityId, ...c }) => c), wikipediaSearched,
-        warnings: [...warnings], limited: ranked.length > 8 };
+      const scored = [...unique.values()].map(c => {
+        let nearest = null;
+        let proximity = 0;
+        if (anchors.length) {
+          let bestAnchor = null;
+          let minKm = Infinity;
+          for (const a of anchors) {
+            const km = distance(c, a.metadata);
+            if (km < minKm) { minKm = km; bestAnchor = a; }
+          }
+          proximity = proximityScore(minKm) * anchorWeight;
+          nearest = {
+            name: bestAnchor.metadata.names?.en || bestAnchor.metadata.names?.el || "",
+            distanceKm: Math.round(minKm),
+            scope: anchorScope
+          };
+        }
+        const hintBoost = computeHintBoost(c.hintText);
+        const total = c.score * 100 + (c.settlement ? 10 : 0) + proximity + hintBoost;
+        return { ...c, nearest, total };
+      });
+      const ranked = scored.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name, "en"));
+      return {
+        candidates: ranked.slice(0, 8).map(({ score, settlement, entityId, hintText, total, ...c }) => c),
+        wikipediaSearched,
+        warnings: [...warnings],
+        limited: ranked.length > 8
+      };
     } finally { active--; }
   };
 }

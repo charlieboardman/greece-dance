@@ -8,9 +8,16 @@ import { hashPassword } from "../server/password.js";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const records = [
   { type: "region", path: "regions/pieria", metadata: { names: { en: "Pieria", el: "Πιερία" }, color: "#336699" } },
-  { type: "region", path: "regions/thessaly", metadata: { names: { en: "Thessaly", el: "Θεσσαλία" }, color: "#663399" } }
+  { type: "region", path: "regions/thessaly", metadata: { names: { en: "Thessaly", el: "Θεσσαλία" }, color: "#663399" } },
+  { type: "village", path: "villages/katerini", metadata: { names: { en: "Katerini", el: "Κατερίνη" }, region: "pieria", subregion: null, latitude: 40.27, longitude: 22.5 } }
 ];
-const candidate = { id: "Q3555789", name: "Elatochori", greek: "Ελατοχώρι", description: "Village in Pieria, Greece", latitude: 40.32, longitude: 22.265, source: "Wikidata", url: "https://www.wikidata.org/wiki/Q3555789" };
+const candidate = {
+  id: "Q3555789", name: "Elatochori", greek: "Ελατοχώρι",
+  description: "Village in Greece · Katerini Municipality · Pieria",
+  summary: "Elatochori is a mountain village in Pieria.",
+  nearest: { name: "Katerini", distanceKm: 20, scope: "region" },
+  latitude: 40.32, longitude: 22.265, source: "Wikidata", url: "https://www.wikidata.org/wiki/Q3555789"
+};
 let server, browser, release, serverBusy = false;
 const calls = [];
 try {
@@ -25,6 +32,7 @@ try {
     submit: () => assert.fail("Lookup must not submit content")
   };
   const app = await createApp({ editor, origin, passwordHash: await hashPassword("test-password"), sessionSecret: "s".repeat(64),
+    mapProxy: { serve: (_req, res) => res.sendStatus(404), close() {} },
     locationLookup: async input => {
       calls.push(input);
       if (input.query === "Slow") await new Promise(resolve => { release = resolve; });
@@ -60,8 +68,16 @@ try {
   await page.waitForFunction(() => !document.getElementById("preview").hidden);
   await page.locator("#find-location").click();
   await page.locator("#lookup-results button").waitFor();
+  assert.equal(calls.at(-1).greekQuery, "My historical Greek name");
+  assert.match(await page.locator("#lookup-results").textContent(), /~20 km from Katerini/u);
+  assert.match(await page.locator("#lookup-results").textContent(), /mountain village in Pieria/u);
   assert.equal(await page.locator("#latitude").inputValue(), "40.1", "Even one result requires confirmation");
   assert.equal(await page.locator("#lookup-use-greek").isChecked(), false);
+  // Narrowing hint forwards hint and Enter triggers search without submitting #edit.
+  await page.locator("#lookup-hint").fill("Katerini");
+  await page.locator("#lookup-hint").press("Enter");
+  await page.locator("#lookup-results button").waitFor();
+  assert.equal(calls.at(-1).hint, "Katerini");
   await page.locator("#lookup-results button").click();
   assert.equal(await page.locator("#latitude").inputValue(), "40.32");
   assert.equal(await page.locator("#name-el").inputValue(), "My historical Greek name");

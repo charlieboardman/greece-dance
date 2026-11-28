@@ -272,7 +272,27 @@ $("edit").addEventListener("input", event => {
 });
 locationLookup = mountLocationLookup({
   request: (body, signal) => api("find-location", body, signal),
-  context: () => ({ query: $("name-en").value.trim(), region: $("region").value, subregion: $("subregion").value || null }),
+  context: () => ({
+    query: $("name-en").value.trim(),
+    greekQuery: $("name-el").value.trim(),
+    region: $("region").value,
+    subregion: $("subregion").value || null
+  }),
+  nearbyVillages: () => {
+    if (!snapshot?.records) return [];
+    const region = $("region").value;
+    const subregion = $("subregion").value || null;
+    const hasCoords = r => r.type === "village" && Number.isFinite(r.metadata?.latitude) && Number.isFinite(r.metadata?.longitude);
+    const inSub = subregion
+      ? snapshot.records.filter(r => hasCoords(r) && r.metadata.region === region && r.metadata.subregion === subregion)
+      : [];
+    const list = inSub.length ? inSub : snapshot.records.filter(r => hasCoords(r) && r.metadata.region === region);
+    return list.map(r => ({
+      name: r.metadata.names?.en || r.metadata.names?.el || "",
+      latitude: r.metadata.latitude,
+      longitude: r.metadata.longitude
+    }));
+  },
   editable: () => current?.type === "village" && !busy && !serverBusy && !$("delete").checked && !$("workspace").hidden
 });
 $("edit").addEventListener("submit", (event) => {

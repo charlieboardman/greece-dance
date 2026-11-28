@@ -86,9 +86,10 @@ export async function createApp({ root = fileURLToPath(new URL("../", import.met
     router.get("/content", async (_req, res) => res.json(await editor.snapshot()));
     router.post("/find-location", rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: "draft-8", legacyHeaders: false,
       message: { error: "Too many location searches. Wait a minute, or enter the location manually." } }), async (req, res) => {
-      const { query, region, subregion = null, includeWikipedia = false } = req.body || {};
-      if (typeof query !== "string" || !query.trim() || query.length > 200 || typeof region !== "string" ||
-          (subregion !== null && typeof subregion !== "string") || typeof includeWikipedia !== "boolean") {
+      const { query, region, subregion = null, hint = "", greekQuery = "", includeWikipedia = false } = req.body || {};
+      if (typeof query !== "string" || (!query.trim() && !String(hint || "").trim()) || query.length > 200 || typeof region !== "string" ||
+          (subregion !== null && typeof subregion !== "string") || typeof includeWikipedia !== "boolean" ||
+          typeof hint !== "string" || hint.length > 200 || typeof greekQuery !== "string" || greekQuery.length > 200) {
         throw new ContentError("Enter a place name and select its region before searching.", 400);
       }
       const { records } = await editor.snapshot();
@@ -96,7 +97,7 @@ export async function createApp({ root = fileURLToPath(new URL("../", import.met
           (subregion && !records.some(r => r.type === "subregion" && r.path === `subregions/${subregion}` && r.metadata.region === region))) {
         throw new ContentError("The selected region or subregion is unavailable. Refresh map content before searching.", 400);
       }
-      try { res.json(await locationLookup({ query, region, subregion, includeWikipedia }, records)); }
+      try { res.json(await locationLookup({ query, region, subregion, hint, greekQuery, includeWikipedia }, records)); }
       catch (error) {
         throw new ContentError(error instanceof LocationLookupError ? error.message : "Location lookup is unavailable. Enter the details manually or retry shortly.", 503);
       }
@@ -105,7 +106,7 @@ export async function createApp({ root = fileURLToPath(new URL("../", import.met
     router.post("/submit", async (req, res) => res.json(await editor.submit(req.body)));
   }
   app.use("/editor", (_req, res, next) => {
-    res.set({ "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" }); next();
+    res.set({ "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" }); next();
   }, express.static(path.join(root, "editor"), { dotfiles: "deny" }));
   app.use("/basemaps", express.static(basemapDir, { dotfiles: "deny", index: false, immutable: true, maxAge: "1y" }));
   for (const directory of ["assets", "vendor"]) {

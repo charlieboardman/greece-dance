@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createLocationLookup, inSearchArea, nameScore, LocationLookupError } from "../server/location-lookup.js";
+import { createLocationLookup, inSearchArea, nameScore, proximityScore, parseWikipediaUrl, LocationLookupError } from "../server/location-lookup.js";
 
 const statement = (value, rank = "normal") => ({ rank, mainsnak: { snaktype: "value", datavalue: { value } } });
 const point = (latitude = 40.32, longitude = 22.265, globe = "http://www.wikidata.org/entity/Q2") => ({ latitude, longitude, globe });
@@ -38,14 +38,31 @@ function harness({ search = [], fuzzy = [], entities = {}, pages = {}, wikiSearc
 }
 const input = { query: "Elatohori", region: "pieria" };
 
-test("geographic windows include historical areas but reject Niger and invalid points", () => {
-  assert(inSearchArea(point(), "pieria"));
-  assert(!inSearchArea(point(14, 3), "pieria"));
-  assert(!inSearchArea(point(NaN, 22), "pieria"));
-  assert(inSearchArea(point(38.28, 26.37), "asia-minor"));
-  assert(inSearchArea(point(42.08, 26.34), "anatoliki-romelia"));
-  assert(!inSearchArea(point(38.28, 26.37), "attiki"));
-  assert(inSearchArea(point(39, 35), "new-research-region"));
+test("broad research area accepts historical regions and custom areas but rejects Niger and invalid points", () => {
+  assert(inSearchArea(point()));
+  assert(!inSearchArea(point(14, 3)));
+  assert(!inSearchArea(point(NaN, 22)));
+  assert(inSearchArea(point(38.28, 26.37)));
+  assert(inSearchArea(point(42.08, 26.34)));
+  assert(inSearchArea(point(39, 35)));
+});
+
+test("proximityScore rewards nearby anchor villages smoothly", () => {
+  assert.equal(proximityScore(0), 50);
+  assert(proximityScore(5) > proximityScore(30));
+  assert(proximityScore(30) > proximityScore(150));
+  assert(proximityScore(150) > proximityScore(400));
+  assert(proximityScore(400) > 0);
+  assert.equal(proximityScore(-1), 0);
+  assert.equal(proximityScore(NaN), 0);
+});
+
+test("parseWikipediaUrl accepts only en/el Wikipedia article URLs", () => {
+  assert.deepEqual(parseWikipediaUrl("https://en.wikipedia.org/wiki/Agia_Marina,_Imathia"), { lang: "en", title: "Agia Marina, Imathia" });
+  assert.deepEqual(parseWikipediaUrl("https://el.m.wikipedia.org/wiki/%CE%91%CE%B3%CE%AF%CE%B1_%CE%9C%CE%B1%CF%81%CE%AF%CE%BD%CE%B1#History"), { lang: "el", title: "Αγία Μαρίνα" });
+  assert.equal(parseWikipediaUrl("https://fr.wikipedia.org/wiki/Paris"), null);
+  assert.equal(parseWikipediaUrl("https://example.com/wiki/Test"), null);
+  assert.equal(parseWikipediaUrl("Imathia"), null);
 });
 
 test("matching supports romanizations and qualifiers without matching arbitrary mentions", () => {
@@ -69,16 +86,15 @@ test("good Wikidata candidates carry their own Greek name, point and source; req
   assert.equal(h.calls.length, count);
 });
 
-test("insects, humans, non-Earth points, countries outside the selected area and distant communes are filtered before fuzzy fallback", async () => {
+test("insects, humans, non-Earth points and distant global communes are filtered before fuzzy fallback", async () => {
   const entities = {
     Q101: place("Q101", "Elatohori", { type: "Q16521" }),
     Q102: place("Q102", "Elatohori", { type: "Q5" }),
     Q103: place("Q103", "Elatohori", { points: [point(14, 3)] }),
     Q104: place("Q104", "Elatohori", { points: [point(40, 22, "http://www.wikidata.org/entity/Q111")] }),
-    Q105: place("Q105", "Elatohori", { country: "Q43" }),
     Q100: place("Q100", "Elatochori")
   };
-  const h = harness({ search: [101, 102, 103, 104, 105].map(n => ({ id: `Q${n}`, label: "Elatohori" })),
+  const h = harness({ search: [101, 102, 103, 104].map(n => ({ id: `Q${n}`, label: "Elatohori" })),
     fuzzy: q => q.includes("~2") ? ["Q100"] : [], entities });
   const result = await createLocationLookup(h)(input);
   assert.deepEqual(result.candidates.map(c => c.name), ["Elatochori"]);
@@ -168,14 +184,85 @@ test("more matches actually searches Wikipedia even with useful Wikidata hits, a
   assert(result.warnings.some(w => w.startsWith("Wikipedia")));
 });
 
-test("rank by selected subregion's existing locations, keeping same-name alternatives separate", async () => {
+test("rank by selected subregion's existing locations, keeping same-name alternatives separate and attaching nearest anchor", async () => {
   const h = harness({ search: [{ id: "Q100" }, { id: "Q101" }], entities: {
-    Q100: place("Q100", "Episkopi", { points: [point(40, 21)] }), Q101: place("Q101", "Episkopi", { points: [point(40.7, 22.14)] })
+    Q100: place("Q100", "Episkopi", { points: [point(35.3, 24.5)] }),
+    Q101: place("Q101", "Episkopi", { points: [point(40.7, 22.14)] })
   } });
-  const records = [{ type: "village", metadata: { region: "macedonia-northern", subregion: "episkopi", latitude: 40.69, longitude: 22.14 } }];
-  const result = await createLocationLookup(h)({ query: "Episkopi", region: "macedonia-northern", subregion: "episkopi" }, records);
+  const records = [
+    { type: "village", metadata: { names: { en: "Naoussa" }, region: "macedonia", subregion: "roumlouki", latitude: 40.69, longitude: 22.14 } }
+  ];
+  const result = await createLocationLookup(h)({ query: "Episkopi", region: "macedonia", subregion: "roumlouki" }, records);
   assert.equal(result.candidates.length, 2);
   assert.match(result.candidates[0].id, /^Q101:/u);
+  assert.deepEqual(result.candidates[0].nearest, { name: "Naoussa", distanceKm: 1, scope: "subregion" });
+  assert(result.candidates[1].nearest.distanceKm > 500);
+});
+
+test("2-level P131 hierarchy and hint boost disambiguate same-name villages without penalizing nameScore", async () => {
+  const h = harness({
+    search: q => q.includes("Imathia") ? [{ id: "Q202" }] : [{ id: "Q201" }, { id: "Q202" }],
+    entities: {
+      Q201: place("Q201", "Agia Marina", { points: [point(37.75, 23.54)], claims: { P131: [statement({ id: "Q301" })] } }),
+      Q202: place("Q202", "Agia Marina", { points: [point(40.6, 22.21)], claims: { P131: [statement({ id: "Q302" })] } }),
+      Q301: { id: "Q301", labels: { en: { value: "Aegina Municipality" } }, claims: { P131: [statement({ id: "Q401" })] } },
+      Q302: { id: "Q302", labels: { en: { value: "Veroia Municipality" } }, claims: { P131: [statement({ id: "Q402" })] } },
+      Q401: { id: "Q401", labels: { en: { value: "Attica" } }, claims: {} },
+      Q402: { id: "Q402", labels: { en: { value: "Imathia" } }, claims: {} }
+    }
+  });
+  const result = await createLocationLookup(h)({ query: "Agia Marina", region: "macedonia", hint: "Imathia" });
+  assert.equal(result.candidates.length, 2);
+  assert.match(result.candidates[0].id, /^Q202:/u);
+  assert.match(result.candidates[0].description, /Veroia Municipality · Imathia/u);
+  assert(result.wikipediaSearched);
+});
+
+test("Wikipedia opening extract is returned as summary and Greek query searches Greek Wikipedia directly", async () => {
+  const h = harness({
+    wikiSearch: (_q, lang) => lang === "el" ? ["Αγία Μαρίνα Ημαθίας"] : [],
+    pages: {
+      "el:Αγία Μαρίνα Ημαθίας": {
+        pageid: 50, title: "Αγία Μαρίνα Ημαθίας", description: "οικισμός της Ελλάδας",
+        extract: "Η Αγία Μαρίνα είναι χωριό του δήμου Βέροιας στην Ημαθία.",
+        coordinates: [{ lat: 40.598, lon: 22.215, primary: true, globe: "earth" }]
+      }
+    }
+  });
+  const result = await createLocationLookup(h)({ query: "Agia Marina", greekQuery: "Αγία Μαρίνα", region: "macedonia" });
+  assert.equal(result.candidates.length, 1);
+  assert.equal(result.candidates[0].source, "Greek Wikipedia");
+  assert.equal(result.candidates[0].greek, "Αγία Μαρίνα Ημαθίας");
+  assert.match(result.candidates[0].summary, /δήμου Βέροιας/u);
+});
+
+test("direct Wikipedia URL lookup fetches the exact article and warns if outside research area", async () => {
+  const h = harness({
+    pages: {
+      "en:Agia Marina, Imathia": {
+        pageid: 99, title: "Agia Marina, Imathia", description: "Village in Greece",
+        extract: "Agia Marina is a village in the municipality of Veroia, Imathia.",
+        coordinates: [{ lat: 40.598, lon: 22.215, primary: true, globe: "earth" }],
+        langlinks: [{ lang: "el", title: "Αγία Μαρίνα Ημαθίας" }]
+      },
+      "en:Far Away Village": {
+        pageid: 100, title: "Far Away Village", description: "Village",
+        coordinates: [{ lat: 48.85, lon: 2.35, primary: true, globe: "earth" }]
+      }
+    }
+  });
+  const lookup = createLocationLookup(h);
+  const res = await lookup({ query: "", region: "macedonia", hint: "https://en.wikipedia.org/wiki/Agia_Marina,_Imathia" });
+  assert.equal(res.candidates.length, 1);
+  assert.equal(res.candidates[0].latitude, 40.598);
+  assert.equal(res.candidates[0].greek, "Αγία Μαρίνα Ημαθίας");
+  assert.match(res.candidates[0].summary, /municipality of Veroia/u);
+
+  const far = await lookup({ query: "", region: "macedonia", hint: "https://en.wikipedia.org/wiki/Far_Away_Village" });
+  assert.equal(far.candidates.length, 1);
+  assert(far.warnings.some(w => w.includes("outside the usual map research area")));
+
+  await assert.rejects(lookup({ query: "Agia Marina", region: "macedonia", hint: "https://example.com/wiki/Foo" }), LocationLookupError);
 });
 
 test("lookups respect a total request budget and provider rate-limit cooldowns", async () => {

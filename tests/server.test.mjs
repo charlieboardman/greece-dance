@@ -70,12 +70,13 @@ test("location lookup is authenticated, CSRF-protected, validates context and ne
     editor: { snapshot: async () => ({ records }), submit: () => assert.fail("Lookup must not save") },
     locationLookup: async (input, passedRecords) => {
       calls++; assert.equal(input.query, "Elatohori"); assert.equal(input.region, "pieria");
+      assert.equal(input.hint, "Katerini"); assert.equal(input.greekQuery, "Ελατοχώρι");
       assert.deepEqual(passedRecords, records);
       return { candidates: [], wikipediaSearched: true, warnings: [] };
     }
   });
   const headers = { Origin: "http://editor.test", "Content-Type": "application/json" };
-  const body = JSON.stringify({ query: "Elatohori", region: "pieria" });
+  const body = JSON.stringify({ query: "Elatohori", region: "pieria", hint: "Katerini", greekQuery: "Ελατοχώρι" });
   assert.equal((await request("/api/editor/find-location", { method: "POST", headers, body })).status, 401);
   const login = await request("/api/editor/login", { method: "POST", headers, body: JSON.stringify({ password: "correct horse battery" }) });
   headers.Cookie = login.headers.get("set-cookie").split(";")[0];
@@ -83,7 +84,8 @@ test("location lookup is authenticated, CSRF-protected, validates context and ne
   assert.equal((await request("/api/editor/find-location", { method: "POST", headers, body })).status, 403);
   headers["X-CSRF-Token"] = csrf;
   for (const input of [{}, { query: "Elatohori", region: "missing" }, { query: "Elatohori", region: "pieria", subregion: "elsewhere" },
-    { query: "a".repeat(201), region: "pieria" }, { query: "Elatohori", region: "pieria", includeWikipedia: "yes" }]) {
+    { query: "a".repeat(201), region: "pieria" }, { query: "Elatohori", region: "pieria", includeWikipedia: "yes" },
+    { query: "Elatohori", region: "pieria", hint: "a".repeat(201) }, { query: "Elatohori", region: "pieria", greekQuery: 123 }]) {
     assert.equal((await request("/api/editor/find-location", { method: "POST", headers, body: JSON.stringify(input) })).status, 400);
   }
   assert.equal(calls, 0);
