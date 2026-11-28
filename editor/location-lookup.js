@@ -29,12 +29,15 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
   const mapPreview = createLookupMap(mapContainer);
 
   const results = document.createElement("ul"); results.id = "lookup-results";
+  const englishLabel = document.createElement("label"); englishLabel.className = "check";
+  const english = document.createElement("input"); english.type = "checkbox"; english.id = "lookup-use-english";
+  englishLabel.append(english, "Also use the suggested English name");
   const greekLabel = document.createElement("label"); greekLabel.className = "check";
   const greek = document.createElement("input"); greek.type = "checkbox"; greek.id = "lookup-use-greek";
   greekLabel.append(greek, "Also use the suggested Greek name (may include a region or a modern name)");
   const more = document.createElement("button"); more.type = "button"; more.id = "lookup-more";
   more.className = "secondary"; more.textContent = "Search more matches, including Wikipedia";
-  root.append(controlsRow, message, mapContainer, greekLabel, results, more);
+  root.append(controlsRow, message, mapContainer, englishLabel, greekLabel, results, more);
 
   let controller = null;
   let generation = 0;
@@ -49,7 +52,7 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
     if (resetHint) hint.value = "";
     results.replaceChildren(); resultItems = [];
     mapPreview.clear();
-    more.hidden = true; greekLabel.hidden = true;
+    more.hidden = true; englishLabel.hidden = true; greekLabel.hidden = true;
     message.textContent = ""; resultKey = "";
     sync();
   };
@@ -59,6 +62,7 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
     hint.disabled = disabled || !!controller;
     find.disabled = disabled || !!controller;
     more.disabled = disabled || !!controller;
+    english.disabled = disabled;
     greek.disabled = disabled;
     results.querySelectorAll("button").forEach(button => { button.disabled = disabled; });
     root.setAttribute("aria-busy", String(!!controller));
@@ -84,6 +88,9 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
   function show(candidates) {
     results.replaceChildren();
     resultItems = [];
+    const enEmpty = !$("name-en").value.trim();
+    english.checked = enEmpty;
+    englishLabel.hidden = !enEmpty || !candidates.some(c => c.name && c.name !== c.greek);
     greek.checked = !$("name-el").value.trim();
     greekLabel.hidden = !candidates.some(c => c.greek);
     candidates.forEach((candidate, index) => {
@@ -119,12 +126,13 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
         applying = true;
         $("latitude").value = candidate.latitude;
         $("longitude").value = candidate.longitude;
+        if (!englishLabel.hidden && english.checked && candidate.name) $("name-en").value = candidate.name;
         if (greek.checked && candidate.greek) $("name-el").value = candidate.greek;
         // Normal input handling invalidates previews and persists the complete draft.
         $("latitude").dispatchEvent(new Event("input", { bubbles: true }));
         applying = false;
         clear();
-        message.textContent = "Location filled. Check the coordinates and Greek name before saving. English name unchanged.";
+        message.textContent = "Location filled. Check the coordinates and names before saving.";
       });
       const map = new URL("https://www.openstreetmap.org/");
       map.search = new URLSearchParams({ mlat: candidate.latitude, mlon: candidate.longitude });
@@ -156,8 +164,8 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
     clear();
     const input = context();
     const hintValue = hint.value.trim();
-    if (!input.query.trim() && !hintValue) {
-      message.textContent = "Enter an English place name or paste a Wikipedia URL first.";
+    if (!input.query.trim() && !input.greekQuery.trim() && !hintValue) {
+      message.textContent = "Enter an English or Greek place name, or paste a Wikipedia URL first.";
       return;
     }
     const started = ++generation;

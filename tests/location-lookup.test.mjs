@@ -218,6 +218,50 @@ test("2-level P131 hierarchy and hint boost disambiguate same-name villages with
   assert(result.wikipediaSearched);
 });
 
+test("Greek-only search returns both Greek and English names via langlinks and searches English Wikipedia too", async () => {
+  const h = harness({
+    wikiSearch: (_q, lang) => lang === "el" ? ["Αγία Μαρίνα Ημαθίας"] : ["Agia Marina, Imathia"],
+    pages: {
+      "el:Αγία Μαρίνα Ημαθίας": {
+        pageid: 50, title: "Αγία Μαρίνα Ημαθίας", description: "οικισμός της Ελλάδας",
+        extract: "Η Αγία Μαρίνα είναι χωριό του δήμου Βέροιας στην Ημαθία.",
+        coordinates: [{ lat: 40.598, lon: 22.215, primary: true, globe: "earth" }],
+        langlinks: [{ lang: "en", title: "Agia Marina, Imathia" }]
+      },
+      "en:Agia Marina, Imathia": {
+        pageid: 51, title: "Agia Marina, Imathia", description: "Village in Greece",
+        coordinates: [{ lat: 40.598, lon: 22.215, primary: true, globe: "earth" }],
+        langlinks: [{ lang: "el", title: "Αγία Μαρίνα Ημαθίας" }]
+      }
+    }
+  });
+  const result = await createLocationLookup(h)({ query: "", greekQuery: "Αγία Μαρίνα", region: "macedonia" });
+  assert(result.candidates.length >= 1);
+  assert.equal(result.candidates[0].name, "Agia Marina, Imathia");
+  assert.equal(result.candidates[0].greek, "Αγία Μαρίνα Ημαθίας");
+  assert(h.calls.some(c => c.url.host === "el.wikipedia.org" && c.url.searchParams.get("lllang") === "en"));
+  assert(h.calls.some(c => c.url.host === "en.wikipedia.org"));
+});
+
+test("English-only search discovers the Greek name and also searches Greek Wikipedia", async () => {
+  const h = harness({
+    search: [{ id: "Q500", label: "Agia Marina" }],
+    entities: { Q500: place("Q500", "Agia Marina", { greek: "Αγία Μαρίνα", points: [point(40.598, 22.215)] }) },
+    wikiSearch: (_q, lang) => lang === "el" ? ["Αγία Μαρίνα Πιερίας"] : [],
+    pages: {
+      "el:Αγία Μαρίνα Πιερίας": {
+        pageid: 60, title: "Αγία Μαρίνα Πιερίας", description: "οικισμός της Ελλάδας",
+        coordinates: [{ lat: 40.3, lon: 22.4, primary: true, globe: "earth" }],
+        langlinks: [{ lang: "en", title: "Agia Marina, Pieria" }]
+      }
+    }
+  });
+  const result = await createLocationLookup(h)({ query: "Agia Marina", region: "macedonia", includeWikipedia: true });
+  assert(result.candidates.some(c => c.greek === "Αγία Μαρίνα"));
+  assert(result.candidates.some(c => c.greek === "Αγία Μαρίνα Πιερίας" && c.name === "Agia Marina, Pieria"));
+  assert(h.calls.some(c => c.url.host === "el.wikipedia.org"));
+});
+
 test("Wikipedia opening extract is returned as summary and Greek query searches Greek Wikipedia directly", async () => {
   const h = harness({
     wikiSearch: (_q, lang) => lang === "el" ? ["Αγία Μαρίνα Ημαθίας"] : [],

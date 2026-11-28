@@ -87,7 +87,7 @@ export async function createApp({ root = fileURLToPath(new URL("../", import.met
     router.post("/find-location", rateLimit({ windowMs: 60_000, limit: 10, standardHeaders: "draft-8", legacyHeaders: false,
       message: { error: "Too many location searches. Wait a minute, or enter the location manually." } }), async (req, res) => {
       const { query, region, subregion = null, hint = "", greekQuery = "", includeWikipedia = false } = req.body || {};
-      if (typeof query !== "string" || (!query.trim() && !String(hint || "").trim()) || query.length > 200 || typeof region !== "string" ||
+      if (typeof query !== "string" || (!query.trim() && !String(greekQuery || "").trim() && !String(hint || "").trim()) || query.length > 200 || typeof region !== "string" ||
           (subregion !== null && typeof subregion !== "string") || typeof includeWikipedia !== "boolean" ||
           typeof hint !== "string" || hint.length > 200 || typeof greekQuery !== "string" || greekQuery.length > 200) {
         throw new ContentError("Enter a place name and select its region before searching.", 400);

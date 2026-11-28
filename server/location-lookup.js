@@ -112,8 +112,10 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
     if (!directUrl && /^https?:\/\//iu.test(hint.trim())) {
       throw new LocationLookupError("Paste an English or Greek Wikipedia article URL (en.wikipedia.org or el.wikipedia.org).");
     }
-    const name = directUrl ? cleanQuery(query) : cleanQuery(query);
-    if (!directUrl && (!name || name.length > 200 || name.split(" ").length > 12)) {
+    const name = cleanQuery(query);
+    const cleanGreek = cleanQuery(greekQuery);
+    const primaryQuery = name || cleanGreek;
+    if (!directUrl && (!primaryQuery || primaryQuery.length > 200 || primaryQuery.split(" ").length > 12)) {
       throw new LocationLookupError("Enter a place name of up to 200 characters.");
     }
     if (active >= 2) throw new LocationLookupError("Location search is busy. Try again shortly, or enter the location manually.");
@@ -125,10 +127,10 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
     const candidates = [];
     let wikipediaSearched = false;
     const cleanHint = directUrl ? "" : cleanQuery(hint);
-    const cleanGreek = cleanQuery(greekQuery);
     const searchNames = [...new Set([name, cleanGreek].filter(Boolean))];
+    const crossLangNames = new Set();
     const hintTokens = [...new Set(fold(cleanHint).split(" ").filter(t => t.length >= 2))];
-    const bestNameScore = names => Math.max(0, ...searchNames.map(q => nameScore(q, names)));
+    const bestNameScore = names => Math.max(0, ...[...searchNames, ...crossLangNames].map(q => nameScore(q, names)));
     const computeHintBoost = text => {
       if (!hintTokens.length) return 0;
       const hay = ` ${fold(text)} `;
@@ -226,49 +228,66 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
           .map(a => a.labels?.en?.value || a.labels?.el?.value).filter(Boolean);
         const adminSearchText = [...immediateAdmin, ...parentAdmin, ...countries]
           .flatMap(a => [a.labels?.en?.value, a.labels?.el?.value]).filter(Boolean).join(" ");
-        const description = [e.descriptions?.en?.value, ...new Set(context)].filter(Boolean).join(" · ");
+        const description = [e.descriptions?.en?.value || e.descriptions?.el?.value, ...new Set(context)].filter(Boolean).join(" · ");
+        if (score >= 0.9) {
+          if (e.labels?.en?.value) crossLangNames.add(cleanQuery(e.labels.en.value));
+          if (e.labels?.el?.value) crossLangNames.add(cleanQuery(e.labels.el.value));
+        }
         for (const point of points(e).filter(p => inSearchArea(p))) candidates.push({
           id: `${e.id}:${point.latitude}:${point.longitude}`, entityId: e.id,
-          name: e.labels?.en?.value || matches.get(e.id) || e.labels?.el?.value || name,
+          name: e.labels?.en?.value || matches.get(e.id) || e.labels?.el?.value || primaryQuery,
           greek: e.labels?.el?.value || "", description, summary: "",
           latitude: point.latitude, longitude: point.longitude, score, settlement: isPlace(e, SETTLEMENT_TYPES),
-          hintText: [e.labels?.en?.value, e.labels?.el?.value, e.descriptions?.en?.value, adminSearchText].filter(Boolean).join(" "),
+          hintText: [e.labels?.en?.value, e.labels?.el?.value, e.descriptions?.en?.value, e.descriptions?.el?.value, adminSearchText].filter(Boolean).join(" "),
           source: "Wikidata", url: `https://www.wikidata.org/wiki/${e.id}`
         });
       }
     }
     async function wikidata() {
-      const queries = [[name, "en", "20"]];
-      if (cleanHint) queries.push([`${name} ${cleanHint}`, "en", "15"]);
-      if (cleanGreek) queries.push([cleanGreek, "el", "15"]);
+      const queries = [];
+      const primaryLang = hasGreek(primaryQuery) ? "el" : "en";
+      queries.push([primaryQuery, primaryLang, "20"]);
+      if (cleanGreek && cleanGreek !== primaryQuery) queries.push([cleanGreek, "el", "20"]);
+      if (name && name !== primaryQuery) queries.push([name, hasGreek(name) ? "el" : "en", "20"]);
+      if (hasGreek(primaryQuery)) queries.push([primaryQuery, "en", "15"]);
+      if (cleanHint) queries.push([`${primaryQuery} ${cleanHint}`, primaryLang, "15"]);
+      const seen = new Set();
       for (const [search, language, limit] of queries) {
+        const key = `${language}:${search}`;
+        if (!search || seen.has(key)) continue;
+        seen.add(key);
         const data = await api(WIKIDATA, { action: "wbsearchentities", search, language, uselang: "en", type: "item", limit });
         const hits = data.search || [];
         await addEntities(hits.map(h => h.id), new Map(hits.map(h => [h.id, h.match?.text || h.label])));
       }
       if (cleanHint) {
-        const hinted = await api(WIKIDATA, { action: "query", list: "search", srsearch: `${name} ${cleanHint} haswbstatement:P625`, srnamespace: "0", srlimit: "15" });
+        const hinted = await api(WIKIDATA, { action: "query", list: "search", srsearch: `${primaryQuery} ${cleanHint} haswbstatement:P625`, srnamespace: "0", srlimit: "15" });
         await addEntities((hinted.query?.search || []).map(h => h.title));
       }
       // Irrelevant unfiltered hits must not suppress broader search.
       if (!candidates.length || includeWikipedia) {
-        for (const query of [name, name.split(" ").map(w => `${w}~2`).join(" ")]) {
-          const result = await api(WIKIDATA, { action: "query", list: "search", srsearch: `${query} haswbstatement:P625`, srnamespace: "0", srlimit: "15" });
+        const fallbackQueries = [...new Set([
+          primaryQuery,
+          primaryQuery.split(" ").map(w => `${w}~2`).join(" "),
+          ...(cleanGreek && cleanGreek !== primaryQuery ? [cleanGreek] : [])
+        ])];
+        for (const q of fallbackQueries) {
+          const result = await api(WIKIDATA, { action: "query", list: "search", srsearch: `${q} haswbstatement:P625`, srnamespace: "0", srlimit: "15" });
           await addEntities((result.query?.search || []).map(h => h.title));
         }
       }
     }
-    const wikiProps = {
+    const wikiProps = lang => ({
       prop: "coordinates|langlinks|pageprops|description|extracts",
       ppprop: "wikibase_item|disambiguation",
       coprimary: "primary", coprop: "globe|type|country", colimit: "max",
-      lllang: "el", lllimit: "max",
+      lllang: lang === "el" ? "en" : "el", lllimit: "max",
       exintro: "1", explaintext: "1", exsentences: "2", exlimit: "max"
-    };
+    });
     async function wikiPages(lang, titles) {
       const pages = [];
       for (let i = 0; i < Math.min(titles.length, 80); i += 40) {
-        const data = await api(WIKIPEDIA(lang), { action: "query", titles: titles.slice(i, i + 40).join("|"), redirects: "1", ...wikiProps });
+        const data = await api(WIKIPEDIA(lang), { action: "query", titles: titles.slice(i, i + 40).join("|"), redirects: "1", ...wikiProps(lang) });
         pages.push(...(data.query?.pages || []).filter(p => !p.missing).map(p => ({ ...p })));
         if (data.continue) warnings.add("Some Wikipedia results were omitted. Try a more specific place name.");
       }
@@ -290,22 +309,31 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
         const score = direct
           ? 1
           : bestNameScore([p.title, p.redirectTitle, ...entityNames(entity)]) ||
-            leadAliasScore(name, p.title, p.snippet) ||
+            Math.max(0, ...searchNames.map(q => leadAliasScore(q, p.title, p.snippet))) ||
             (linkedFromDisambiguation ? .7 : 0);
         if (!score) continue;
         const point = p.coordinates.find(c => c.primary && (!c.globe || c.globe === "earth") && (direct || inSearchArea({ latitude: c.lat, longitude: c.lon })));
         if (direct && !inSearchArea({ latitude: point.lat, longitude: point.lon })) {
           warnings.add("This Wikipedia page is outside the usual map research area—check its coordinates carefully.");
         }
-        const description = p.description || "Geographic place";
+        const description = p.description || entity?.descriptions?.en?.value || entity?.descriptions?.el?.value || "Geographic place";
         const summary = cleanSummary(p.extract, description);
+        const enName = lang === "en"
+          ? p.title
+          : p.langlinks?.find(l => l.lang === "en")?.title || entity?.labels?.en?.value || p.title;
+        const elName = lang === "el"
+          ? p.title
+          : p.langlinks?.find(l => l.lang === "el")?.title || entity?.labels?.el?.value || "";
+        if (score >= 0.9) {
+          if (enName && !hasGreek(enName)) crossLangNames.add(cleanQuery(enName));
+          if (elName && hasGreek(elName)) crossLangNames.add(cleanQuery(elName));
+        }
         candidates.push({
           id: `${lang}:${p.pageid}`, entityId: p.pageprops?.wikibase_item || null,
-          name: lang === "en" ? p.title : entity?.labels?.en?.value || p.title,
-          greek: lang === "el" ? p.title : p.langlinks?.find(l => l.lang === "el")?.title || "",
+          name: enName, greek: elName,
           description, summary, latitude: point.lat, longitude: point.lon, score,
           settlement: entity ? isPlace(entity, SETTLEMENT_TYPES) : /^(village|town|city|community|human settlement|settlement|suburb|οικισμός|χωριό|πόλη)(?=\s|$)/iu.test(p.description || ""),
-          hintText: [p.title, p.redirectTitle, description, summary].filter(Boolean).join(" "),
+          hintText: [p.title, p.redirectTitle, enName, elName, description, summary].filter(Boolean).join(" "),
           source: lang === "el" ? "Greek Wikipedia" : "Wikipedia",
           url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replaceAll(" ", "_"))}`
         });
@@ -315,7 +343,7 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
       // Two disambiguation pages, one level deep, at most 80 linked titles each.
       for (const page of disambiguationPages.slice(0, 2)) {
         const targets = page._lang === "el"
-          ? [["el", page.title]]
+          ? [["el", page.title], ["en", page.langlinks?.find(l => l.lang === "en")?.title]]
           : [["en", page.title], ["el", page.langlinks?.find(l => l.lang === "el")?.title]];
         for (const [lang, title] of targets) {
           if (!title) continue;
@@ -344,46 +372,55 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
         warnings.add("That Wikipedia page has no coordinates. Try another article or enter the location manually.");
       }
     }
-    async function wikipedia() {
-      wikipediaSearched = true;
-      const disambiguation = new Map();
-      const enQueries = [...new Set([
-        cleanHint ? `${name} ${cleanHint}` : "",
-        name,
-        name.split(" ").map(w => `${w}~2`).join(" ")
-      ].filter(Boolean))];
-      for (const q of enQueries) {
-        const data = await api(WIKIPEDIA("en"), { action: "query", list: "search", srsearch: q, srnamespace: "0", srlimit: "15", srprop: "snippet|redirecttitle" });
+    async function searchWikiLang(lang, queries, disambiguation) {
+      for (const q of [...new Set(queries.filter(Boolean))]) {
+        const data = await api(WIKIPEDIA(lang), { action: "query", list: "search", srsearch: q, srnamespace: "0", srlimit: "15", srprop: "snippet|redirecttitle" });
         const titles = (data.query?.search || []).map(p => p.title);
         if (!titles.length) continue;
-        const pages = await wikiPages("en", titles);
+        const pages = await wikiPages(lang, titles);
         for (const page of pages) {
           const hit = data.query.search.find(h => h.title === page.title);
           page.snippet = hit?.snippet; page.redirectTitle = hit?.redirecttitle;
         }
-        await addPages(pages, "en");
+        await addPages(pages, lang);
         for (const p of pages.filter(p => p.pageprops?.disambiguation !== undefined && bestNameScore([p.title]))) {
-          disambiguation.set(`en:${p.pageid}`, { ...p, _lang: "en" });
+          disambiguation.set(`${lang}:${p.pageid}`, { ...p, _lang: lang });
         }
       }
-      if (cleanGreek || hasGreek(cleanHint)) {
-        const elQueries = [...new Set([
-          cleanGreek && hasGreek(cleanHint) ? `${cleanGreek} ${cleanHint}` : "",
-          cleanGreek || cleanHint
-        ].filter(Boolean))];
-        for (const q of elQueries) {
-          const data = await api(WIKIPEDIA("el"), { action: "query", list: "search", srsearch: q, srnamespace: "0", srlimit: "15", srprop: "snippet|redirecttitle" });
-          const titles = (data.query?.search || []).map(p => p.title);
-          if (!titles.length) continue;
-          const pages = await wikiPages("el", titles);
-          for (const page of pages) {
-            const hit = data.query.search.find(h => h.title === page.title);
-            page.snippet = hit?.snippet; page.redirectTitle = hit?.redirecttitle;
-          }
-          await addPages(pages, "el");
-          for (const p of pages.filter(p => p.pageprops?.disambiguation !== undefined && bestNameScore([p.title]))) {
-            disambiguation.set(`el:${p.pageid}`, { ...p, _lang: "el" });
-          }
+    }
+    async function wikipedia() {
+      wikipediaSearched = true;
+      const disambiguation = new Map();
+      const latinTerm = name && !hasGreek(name) ? name : [...crossLangNames].find(n => n && !hasGreek(n)) || "";
+      const greekTerm = cleanGreek || (hasGreek(name) ? name : "") || [...crossLangNames].find(n => n && hasGreek(n)) || "";
+
+      if (greekTerm || hasGreek(cleanHint)) {
+        const elBase = greekTerm || cleanHint;
+        await searchWikiLang("el", [
+          greekTerm && cleanHint ? `${greekTerm} ${cleanHint}` : "",
+          elBase,
+          elBase.split(" ").map(w => `${w}~2`).join(" ")
+        ], disambiguation);
+      }
+
+      // Re-check discovered English term after Greek search so Greek-only queries also search English Wikipedia.
+      const enBase = latinTerm || [...crossLangNames].find(n => n && !hasGreek(n)) || (!hasGreek(primaryQuery) ? primaryQuery : "");
+      if (enBase) {
+        await searchWikiLang("en", [
+          cleanHint ? `${enBase} ${cleanHint}` : "",
+          enBase,
+          enBase.split(" ").map(w => `${w}~2`).join(" ")
+        ], disambiguation);
+      }
+
+      // Re-check discovered Greek term after English search so English-only queries also search Greek Wikipedia.
+      if (!greekTerm && !hasGreek(cleanHint)) {
+        const discoveredGreek = [...crossLangNames].find(n => n && hasGreek(n));
+        if (discoveredGreek) {
+          await searchWikiLang("el", [
+            cleanHint ? `${discoveredGreek} ${cleanHint}` : "",
+            discoveredGreek
+          ], disambiguation);
         }
       }
       await traverseDisambiguation([...disambiguation.values()]);
