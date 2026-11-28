@@ -56,6 +56,9 @@ try {
   await page.locator("#new-region").click();
   assert.equal(await page.locator("#find-location").isVisible(), false);
   await page.locator("#new-village").click();
+  assert.equal(await page.locator("#find-location").isDisabled(), true, "Lookup stays disabled until a region is selected");
+  await page.locator("#region").selectOption("pieria");
+  assert.equal(await page.locator("#find-location").isDisabled(), false);
   await page.locator("#find-location").click();
   assert.match(await page.locator("#lookup-status").textContent(), /Enter an English/u);
   assert.equal(calls.length, 0);
@@ -72,7 +75,6 @@ try {
   assert.match(await page.locator("#lookup-results").textContent(), /~20 km from Katerini/u);
   assert.match(await page.locator("#lookup-results").textContent(), /mountain village in Pieria/u);
   assert.equal(await page.locator("#latitude").inputValue(), "40.1", "Even one result requires confirmation");
-  assert.equal(await page.locator("#lookup-use-greek").isChecked(), false);
   // Narrowing hint forwards hint and Enter triggers search without submitting #edit.
   await page.locator("#lookup-hint").fill("Katerini");
   await page.locator("#lookup-hint").press("Enter");
@@ -91,7 +93,6 @@ try {
   await page.locator("#name-el").fill("");
   await page.locator("#find-location").click();
   await page.locator("#lookup-results button").waitFor();
-  assert.equal(await page.locator("#lookup-use-greek").isChecked(), true);
   await page.locator("#lookup-results button").click();
   assert.equal(await page.locator("#name-el").inputValue(), "Ελατοχώρι");
   await page.locator("#find-location").click();

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createLocationLookup, inSearchArea, nameScore, proximityScore, parseWikipediaUrl, LocationLookupError } from "../server/location-lookup.js";
+import { createLocationLookup, inSearchArea, nameScore, proximityScore, parseWikipediaUrl, cleanPlaceName, transliterateGreek, LocationLookupError } from "../server/location-lookup.js";
 
 const statement = (value, rank = "normal") => ({ rank, mainsnak: { snaktype: "value", datavalue: { value } } });
 const point = (latitude = 40.32, longitude = 22.265, globe = "http://www.wikidata.org/entity/Q2") => ({ latitude, longitude, globe });
@@ -63,6 +63,19 @@ test("parseWikipediaUrl accepts only en/el Wikipedia article URLs", () => {
   assert.equal(parseWikipediaUrl("https://fr.wikipedia.org/wiki/Paris"), null);
   assert.equal(parseWikipediaUrl("https://example.com/wiki/Test"), null);
   assert.equal(parseWikipediaUrl("Imathia"), null);
+});
+
+test("cleanPlaceName strips regional qualifiers and transliterateGreek romanizes Greek-only villages", () => {
+  assert.equal(cleanPlaceName("Διλινάτα Κεφαλληνίας", { lang: "el" }), "Διλινάτα");
+  assert.equal(cleanPlaceName("Αγία Μαρίνα Ημαθίας", { lang: "el" }), "Αγία Μαρίνα");
+  assert.equal(cleanPlaceName("Ελατοχώρι Πιερίας", { lang: "el" }), "Ελατοχώρι");
+  assert.equal(cleanPlaceName("Διλινάτα (Κεφαλληνίας)", { lang: "el" }), "Διλινάτα");
+  assert.equal(cleanPlaceName("Agia Marina, Imathia", { lang: "en" }), "Agia Marina");
+  assert.equal(cleanPlaceName("Dilinata (Kefalonia)", { lang: "en" }), "Dilinata");
+  assert.equal(cleanPlaceName("Πιερίας", { lang: "el" }), "Πιερίας");
+  assert.equal(transliterateGreek("Διλινάτα"), "Dilinata");
+  assert.equal(transliterateGreek("Ελατοχώρι"), "Elatochori");
+  assert.equal(transliterateGreek("Αγία Μαρίνα"), "Agia Marina");
 });
 
 test("matching supports romanizations and qualifiers without matching arbitrary mentions", () => {
@@ -277,6 +290,8 @@ test("Wikipedia opening extract is returned as summary and Greek query searches 
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0].source, "Greek Wikipedia");
   assert.equal(result.candidates[0].greek, "Αγία Μαρίνα Ημαθίας");
+  assert.equal(result.candidates[0].suggestedGreek, "Αγία Μαρίνα");
+  assert.equal(result.candidates[0].suggestedName, "Agia Marina");
   assert.match(result.candidates[0].summary, /δήμου Βέροιας/u);
 });
 

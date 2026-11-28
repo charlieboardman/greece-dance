@@ -29,15 +29,9 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
   const mapPreview = createLookupMap(mapContainer);
 
   const results = document.createElement("ul"); results.id = "lookup-results";
-  const englishLabel = document.createElement("label"); englishLabel.className = "check";
-  const english = document.createElement("input"); english.type = "checkbox"; english.id = "lookup-use-english";
-  englishLabel.append(english, "Also use the suggested English name");
-  const greekLabel = document.createElement("label"); greekLabel.className = "check";
-  const greek = document.createElement("input"); greek.type = "checkbox"; greek.id = "lookup-use-greek";
-  greekLabel.append(greek, "Also use the suggested Greek name (may include a region or a modern name)");
   const more = document.createElement("button"); more.type = "button"; more.id = "lookup-more";
   more.className = "secondary"; more.textContent = "Search more matches, including Wikipedia";
-  root.append(controlsRow, message, mapContainer, englishLabel, greekLabel, results, more);
+  root.append(controlsRow, message, mapContainer, results, more);
 
   let controller = null;
   let generation = 0;
@@ -52,21 +46,26 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
     if (resetHint) hint.value = "";
     results.replaceChildren(); resultItems = [];
     mapPreview.clear();
-    more.hidden = true; englishLabel.hidden = true; greekLabel.hidden = true;
+    more.hidden = true;
     message.textContent = ""; resultKey = "";
     sync();
   };
   function sync() {
-    const disabled = !editable();
+    const canEdit = editable();
+    const hasRegion = Boolean(context().region);
+    const disabled = !canEdit || !hasRegion;
     if (disabled && controller) clear();
     hint.disabled = disabled || !!controller;
     find.disabled = disabled || !!controller;
     more.disabled = disabled || !!controller;
-    english.disabled = disabled;
-    greek.disabled = disabled;
     results.querySelectorAll("button").forEach(button => { button.disabled = disabled; });
     root.setAttribute("aria-busy", String(!!controller));
     find.textContent = controller ? "Finding places…" : "Find location";
+    if (canEdit && !hasRegion && !message.textContent) {
+      message.textContent = "Select a region first to use coordinate lookup.";
+    } else if (hasRegion && message.textContent === "Select a region first to use coordinate lookup.") {
+      message.textContent = "";
+    }
   }
   function link(text, href) {
     const a = document.createElement("a"); a.textContent = text;
@@ -88,11 +87,6 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
   function show(candidates) {
     results.replaceChildren();
     resultItems = [];
-    const enEmpty = !$("name-en").value.trim();
-    english.checked = enEmpty;
-    englishLabel.hidden = !enEmpty || !candidates.some(c => c.name && c.name !== c.greek);
-    greek.checked = !$("name-el").value.trim();
-    greekLabel.hidden = !candidates.some(c => c.greek);
     candidates.forEach((candidate, index) => {
       const li = document.createElement("li");
       const header = document.createElement("div");
@@ -119,20 +113,25 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
       coordinates.textContent = `${candidate.latitude}, ${candidate.longitude}${candidate.greek ? "" : " · No Greek name available"}`;
 
       const actions = document.createElement("div"); actions.className = "lookup-actions";
-      const use = document.createElement("button"); use.type = "button"; use.textContent = "Use these coordinates";
+      const use = document.createElement("button"); use.type = "button"; use.textContent = "Use this place";
       use.addEventListener("click", (event) => {
         event.stopPropagation();
-        if (!editable() || controller || resultKey !== key()) return clear();
+        if (!editable() || !context().region || controller || resultKey !== key()) return clear();
+        const fillEn = !$("name-en").value.trim() ? (candidate.suggestedName || candidate.name || "") : "";
+        const fillEl = !$("name-el").value.trim() ? (candidate.suggestedGreek || candidate.greek || "") : "";
         applying = true;
         $("latitude").value = candidate.latitude;
         $("longitude").value = candidate.longitude;
-        if (!englishLabel.hidden && english.checked && candidate.name) $("name-en").value = candidate.name;
-        if (greek.checked && candidate.greek) $("name-el").value = candidate.greek;
+        if (fillEn) $("name-en").value = fillEn;
+        if (fillEl) $("name-el").value = fillEl;
         // Normal input handling invalidates previews and persists the complete draft.
         $("latitude").dispatchEvent(new Event("input", { bubbles: true }));
         applying = false;
         clear();
-        message.textContent = "Location filled. Check the coordinates and names before saving.";
+        const filled = ["coordinates"];
+        if (fillEn) filled.push(`English name (“${fillEn}”)`);
+        if (fillEl) filled.push(`Greek name (“${fillEl}”)`);
+        message.textContent = `Filled ${filled.join(" and ")}. Edit names if you prefer a different spelling before saving.`;
       });
       const map = new URL("https://www.openstreetmap.org/");
       map.search = new URLSearchParams({ mlat: candidate.latitude, mlon: candidate.longitude });
@@ -161,8 +160,12 @@ export function mountLocationLookup({ request, context, editable, nearbyVillages
   }
   async function search(includeWikipedia = false) {
     if (!editable() || controller) return;
-    clear();
     const input = context();
+    if (!input.region) {
+      message.textContent = "Select a region first to use coordinate lookup.";
+      return;
+    }
+    clear();
     const hintValue = hint.value.trim();
     if (!input.query.trim() && !input.greekQuery.trim() && !hintValue) {
       message.textContent = "Enter an English or Greek place name, or paste a Wikipedia URL first.";

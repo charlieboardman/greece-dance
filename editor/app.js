@@ -145,13 +145,15 @@ function fillSubregions(selected = $("subregion").value) {
   $("subregion").value = [...$("subregion").options].some(option => option.value === selected) ? selected : "";
 }
 function fillLocations(region = $("region").value, subregion = $("subregion").value) {
-  $("region").replaceChildren();
+  $("region").replaceChildren(new Option("Select a region…", ""));
   for (const record of snapshot.records.filter(r => r.type === "region").sort((a,b) => a.metadata.names.en.localeCompare(b.metadata.names.en, "en"))) {
     $("region").append(new Option(record.metadata.names.en, recordId(record)));
   }
   if (region) {
     if (![...$("region").options].some(option => option.value === region)) $("region").append(new Option("Previously selected region (unavailable)", region));
     $("region").value = region;
+  } else {
+    $("region").value = "";
   }
   fillSubregions(subregion);
   if (subregion && ![...$("subregion").options].some(option => option.value === subregion)) {
@@ -182,7 +184,7 @@ function openRecord(record, creating = false) {
   $("latitude").value = record.metadata?.latitude ?? "";
   $("longitude").value = record.metadata?.longitude ?? "";
   for (const language of ["en", "el"]) $(`info-${language}`).value = record.info?.[language] || "";
-  fillLocations(record.metadata?.region || "", record.metadata?.subregion || ""); renderInfo(); invalidate(); dirty = false;
+  fillLocations(record.metadata?.region || "", record.metadata?.subregion || ""); renderInfo(); invalidate(); dirty = false; locationLookup?.sync();
 }
 function changeFromForm() {
   let path = current.path;

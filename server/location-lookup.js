@@ -46,6 +46,85 @@ const cleanQuery = text => String(text || "").normalize("NFKC").replace(/[^\p{L}
 const fold = text => String(text || "").normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase("en").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const hasGreek = text => /\p{Script=Greek}/u.test(text || "");
 
+// Genitive Greek prefecture / regional-unit / island qualifiers commonly appended
+// to Greek Wikipedia & Wikidata village titles (e.g. "Διλινάτα Κεφαλληνίας").
+const GREEK_REGION_QUALIFIERS = new Set([
+  "κεφαλληνιας", "κεφαλονιας", "ημαθιας", "πιεριας", "θεσσαλονικης", "χαλκιδικης",
+  "σερρων", "κιλκις", "πελλας", "φλωρινας", "καστοριας", "κοζανης", "γρεβενων",
+  "δραμας", "καβαλας", "ξανθης", "ροδοπης", "εβρου", "λαρισας", "μαγνησιας",
+  "τρικαλων", "καρδιτσας", "ιωαννινων", "θεσπρωτιας", "πρεβεζας", "αρτας",
+  "αιτωλοακαρνανιας", "φθιωτιδας", "φωκιδας", "ευρυτανιας", "βοιωτιας", "ευβοιας",
+  "αττικης", "κορινθιας", "αργολιδας", "αρκαδιας", "αχαιας", "ηλειας", "μεσσηνιας",
+  "λακωνιας", "χανιων", "ρεθυμνου", "ρεθυμνης", "ηρακλειου", "λασιθιου", "κερκυρας",
+  "λευκαδας", "ζακυνθου", "λεσβου", "χιου", "σαμου", "ικαριας", "λημνου", "θασου",
+  "κυκλαδων", "δωδεκανησου", "ροδου", "κω", "καλυμνου", "καρπαθου", "ναξου",
+  "παρου", "ανδρου", "τηνου", "συρου", "μηλου", "θηρας", "σαντορινης", "αμοργου",
+  "σποραδων", "σκιαθου", "σκοπελου", "αλοννησου", "σκυρου", "αιγινας", "σαλαμινας",
+  "κυθηρων", "κρητης", "μακεδονιας", "θρακης", "ηπειρου", "θεσσαλιας", "πελοποννησου"
+]);
+
+export function cleanPlaceName(raw, { lang = "en", adminLabels = [] } = {}) {
+  let text = String(raw || "").trim();
+  if (!text) return "";
+  // Strip trailing parenthetical disambiguator, e.g. "Dilinata (Kefalonia)".
+  text = text.replace(/\s*\([^)]*\)\s*$/u, "").trim();
+  // Strip trailing comma qualifier, e.g. "Agia Marina, Imathia".
+  const comma = text.indexOf(",");
+  if (comma > 0) text = text.slice(0, comma).trim();
+  if (lang === "el") {
+    const adminFolded = new Set(adminLabels.map(l => fold(l)).filter(Boolean));
+    const words = text.split(/\s+/u);
+    while (words.length > 1) {
+      const last = fold(words[words.length - 1]);
+      if (GREEK_REGION_QUALIFIERS.has(last) || adminFolded.has(last)) {
+        words.pop();
+      } else {
+        break;
+      }
+    }
+    text = words.join(" ");
+  }
+  return text;
+}
+
+const EL_MAP = {
+  α: "a", β: "v", γ: "g", δ: "d", ε: "e", ζ: "z", η: "i", θ: "th",
+  ι: "i", κ: "k", λ: "l", μ: "m", ν: "n", ξ: "x", ο: "o", π: "p",
+  ρ: "r", σ: "s", ς: "s", τ: "t", υ: "y", φ: "f", χ: "ch", ψ: "ps", ω: "o"
+};
+const VOICELESS_AFTER_U = new Set(["θ", "κ", "ξ", "π", "σ", "τ", "φ", "χ", "ψ"]);
+
+export function transliterateGreek(text) {
+  const input = String(text || "").normalize("NFKD").replace(/\p{M}/gu, "");
+  let out = "";
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    const lower = ch.toLocaleLowerCase("el");
+    const next = (input[i + 1] || "").toLocaleLowerCase("el");
+    const prev = (input[i - 1] || "").toLocaleLowerCase("el");
+    const isUpper = ch !== lower;
+    const isWordStart = i === 0 || !/\p{L}/u.test(prev);
+    const applyCase = s => (isUpper && s ? s[0].toUpperCase() + s.slice(1) : s);
+    const pair = lower + next;
+    if (pair === "ου") { out += applyCase("ou"); i++; continue; }
+    if (pair === "αι") { out += applyCase("ai"); i++; continue; }
+    if (pair === "ει") { out += applyCase("ei"); i++; continue; }
+    if (pair === "οι") { out += applyCase("oi"); i++; continue; }
+    if (pair === "αυ" || pair === "ευ") {
+      const after = (input[i + 2] || "").toLocaleLowerCase("el");
+      const v = VOICELESS_AFTER_U.has(after) ? "f" : "v";
+      out += applyCase((lower === "α" ? "a" : "e") + v);
+      i++; continue;
+    }
+    if (pair === "μπ") { out += applyCase(isWordStart ? "b" : "mp"); i++; continue; }
+    if (pair === "ντ") { out += applyCase(isWordStart ? "d" : "nt"); i++; continue; }
+    if (pair === "γκ" || pair === "γγ") { out += applyCase(isWordStart ? "g" : "ng"); i++; continue; }
+    if (EL_MAP[lower]) { out += applyCase(EL_MAP[lower]); continue; }
+    out += ch;
+  }
+  return out.trim();
+}
+
 function editDistance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 0; i < a.length; i++) {
@@ -233,10 +312,18 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
           if (e.labels?.en?.value) crossLangNames.add(cleanQuery(e.labels.en.value));
           if (e.labels?.el?.value) crossLangNames.add(cleanQuery(e.labels.el.value));
         }
+        const adminElLabels = [...immediateAdmin, ...parentAdmin, ...countries]
+          .map(a => a.labels?.el?.value).filter(Boolean);
+        const rawEn = e.labels?.en?.value || matches.get(e.id) || e.labels?.el?.value || primaryQuery;
+        const rawEl = e.labels?.el?.value || "";
+        const suggestedGreek = cleanPlaceName(rawEl, { lang: "el", adminLabels: adminElLabels });
+        const suggestedName = !hasGreek(rawEn)
+          ? cleanPlaceName(rawEn, { lang: "en" })
+          : (suggestedGreek ? transliterateGreek(suggestedGreek) : "");
         for (const point of points(e).filter(p => inSearchArea(p))) candidates.push({
           id: `${e.id}:${point.latitude}:${point.longitude}`, entityId: e.id,
-          name: e.labels?.en?.value || matches.get(e.id) || e.labels?.el?.value || primaryQuery,
-          greek: e.labels?.el?.value || "", description, summary: "",
+          name: rawEn, greek: rawEl, suggestedName, suggestedGreek,
+          description, summary: "",
           latitude: point.latitude, longitude: point.longitude, score, settlement: isPlace(e, SETTLEMENT_TYPES),
           hintText: [e.labels?.en?.value, e.labels?.el?.value, e.descriptions?.en?.value, e.descriptions?.el?.value, adminSearchText].filter(Boolean).join(" "),
           source: "Wikidata", url: `https://www.wikidata.org/wiki/${e.id}`
@@ -324,13 +411,24 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
         const elName = lang === "el"
           ? p.title
           : p.langlinks?.find(l => l.lang === "el")?.title || entity?.labels?.el?.value || "";
+        // Prefer unqualified Wikidata Greek label when shorter than a disambiguated Wikipedia title.
+        const preferredEl = (entity?.labels?.el?.value && (!elName || entity.labels.el.value.length < elName.length))
+          ? entity.labels.el.value
+          : elName;
+        const suggestedGreek = cleanPlaceName(preferredEl, { lang: "el" });
+        const preferredEn = (entity?.labels?.en?.value && !hasGreek(entity.labels.en.value) && (!enName || entity.labels.en.value.length < enName.length))
+          ? entity.labels.en.value
+          : enName;
+        const suggestedName = !hasGreek(preferredEn)
+          ? cleanPlaceName(preferredEn, { lang: "en" })
+          : (suggestedGreek ? transliterateGreek(suggestedGreek) : "");
         if (score >= 0.9) {
           if (enName && !hasGreek(enName)) crossLangNames.add(cleanQuery(enName));
           if (elName && hasGreek(elName)) crossLangNames.add(cleanQuery(elName));
         }
         candidates.push({
           id: `${lang}:${p.pageid}`, entityId: p.pageprops?.wikibase_item || null,
-          name: enName, greek: elName,
+          name: enName, greek: elName, suggestedName, suggestedGreek,
           description, summary, latitude: point.lat, longitude: point.lon, score,
           settlement: entity ? isPlace(entity, SETTLEMENT_TYPES) : /^(village|town|city|community|human settlement|settlement|suburb|οικισμός|χωριό|πόλη)(?=\s|$)/iu.test(p.description || ""),
           hintText: [p.title, p.redirectTitle, enName, elName, description, summary].filter(Boolean).join(" "),
@@ -447,7 +545,14 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
         const existing = unique.get(key);
         // Keep each provider's coordinates intact; no name-based cross-provider merge.
         if (!existing || (!existing.greek && c.greek) || (!existing.summary && c.summary)) {
-          unique.set(key, existing ? { ...existing, greek: existing.greek || c.greek, summary: existing.summary || c.summary, hintText: `${existing.hintText} ${c.hintText}` } : c);
+          unique.set(key, existing ? {
+            ...existing,
+            greek: existing.greek || c.greek,
+            suggestedGreek: existing.suggestedGreek || c.suggestedGreek,
+            suggestedName: existing.suggestedName || c.suggestedName,
+            summary: existing.summary || c.summary,
+            hintText: `${existing.hintText} ${c.hintText}`
+          } : c);
         }
       }
       const scored = [...unique.values()].map(c => {
