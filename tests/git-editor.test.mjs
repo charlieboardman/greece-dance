@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, writeFile, rm, readFile, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -244,4 +244,37 @@ test("village moves preserve exact unchanged Markdown bytes", async t => {
   assert.equal(await git("diff", "--name-only", revision, result.commit), "info/villages/stable/village.json");
   const live = await editor.publisher.snapshot();
   assert.equal(await readFile(path.join(editor.publisher.directory, live.target, "info/villages/stable/info.en.md"), "utf8"), "\nNotes\n\n");
+});
+
+test("PublishedContent automatically prunes old content versions on publish and unchanged-revision republish", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dance-pub-prune-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const publisher = new PublishedContent(root, { keepVersions: 2 });
+  const makeSource = (rev) => ({
+    fetch: async () => rev,
+    files: async () => new Map([["regions/r/region.json", jsonText({ names, color: "#336699" })]])
+  });
+  const revs = ["1", "2", "3", "4"].map(n => n.repeat(40));
+  for (let i = 0; i < revs.length; i++) {
+    await publisher.publish(makeSource(revs[i]));
+    // Ensure distinct mtimes so ordering is deterministic.
+    const live = await publisher.snapshot();
+    const ts = new Date(1_700_000_000_000 + i * 10_000);
+    await utimes(path.join(root, live.target), ts, ts);
+  }
+  const kept = await readdir(path.join(root, "versions"));
+  assert.equal(kept.length, 3, "Should keep current plus 2 prior versions");
+  assert(kept.some(name => name.startsWith(revs[3])));
+  assert(kept.some(name => name.startsWith(revs[2])));
+  assert(kept.some(name => name.startsWith(revs[1])));
+  assert(!kept.some(name => name.startsWith(revs[0])));
+
+  // Re-publishing an unchanged revision also prunes any pre-existing excess versions.
+  const extra = path.join(root, "versions", `${"0".repeat(40)}-legacy`);
+  await mkdir(extra, { recursive: true });
+  await utimes(extra, new Date(1_600_000_000_000), new Date(1_600_000_000_000));
+  await publisher.publish(makeSource(revs[3]));
+  const afterUnchanged = await readdir(path.join(root, "versions"));
+  assert.equal(afterUnchanged.length, 3);
+  assert(!afterUnchanged.includes(`${"0".repeat(40)}-legacy`));
 });

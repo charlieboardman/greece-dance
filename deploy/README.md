@@ -150,9 +150,14 @@ rollback. The first fresh installation has no previous release.
 
 A Node base-image update alone does not trigger deployment. To refresh its patch
 version, pull `docker.io/library/node:24-bookworm-slim` with root's Podman and
-publish a new app commit so a new image is built. Images are retained locally for
-rollback; do not prune images used by `current` or `previous`. Old source snapshots
-and unreferenced images can be removed periodically to recover disk space.
+publish a new app commit so a new image is built. `upgrade.sh` automatically
+keeps `DEPLOY_KEEP_RELEASES` releases (default `5`, always protecting `current`
+and `previous` for rollback), removes older release snapshots and their
+unreferenced Podman images, prunes exited containers and dangling intermediate
+build layers, and removes unused basemap `versions/<hash>` directories (leaving
+the one-time SRTM `cache/` untouched). Content publication (`server/publisher.js`)
+automatically keeps `current` plus `KEEP_CONTENT_VERSIONS` prior snapshots
+(default `30`).
 
 From an up-to-date repository checkout, upgrade directly with `sudo ./upgrade.sh`.
 The existing update service remains available for manual invocation, but setup

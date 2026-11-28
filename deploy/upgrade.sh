@@ -6,6 +6,99 @@ script_directory=$(dirname "$(readlink -f "$0")")
 publish_content() {
   GREECE_DANCE_IMAGE=$1 "${DEPLOY_CONTENT_HOOK:-$script_directory/update-info.sh}"
 }
+prune_old_releases() {
+  local keep="${DEPLOY_KEEP_RELEASES:-5}"
+  if ! [[ "$keep" =~ ^[0-9]+$ ]] || (( keep < 2 )); then keep=2; fi
+  local running_images=""
+  running_images=$(podman ps -q --format '{{.ImageID}}' 2>/dev/null || true)
+  local asset_root="${GREECE_DANCE_BASEMAP_ROOT:-/var/lib/greece-dance-basemaps}"
+  local remove_images
+  remove_images=$(python3 - "$DEPLOY_ROOT" "$keep" "$running_images" "$asset_root" <<'PYTHON'
+from pathlib import Path
+import shutil, sys
+
+deploy_root = Path(sys.argv[1])
+keep_count = max(2, int(sys.argv[2]))
+running_images = {line.strip() for line in sys.argv[3].splitlines() if line.strip()}
+asset_root = Path(sys.argv[4])
+
+releases_dir = deploy_root / "releases"
+if not releases_dir.is_dir():
+    sys.exit(0)
+
+def resolve_link(name):
+    link = deploy_root / name
+    if link.exists() or link.is_symlink():
+        try:
+            return link.resolve()
+        except OSError:
+            return None
+    return None
+
+current = resolve_link("current")
+previous = resolve_link("previous")
+entries = [p for p in releases_dir.iterdir() if p.is_dir() and not p.name.startswith(".")]
+entries.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+
+keep = []
+for pinned in (current, previous):
+    if pinned and pinned.parent == releases_dir and pinned.is_dir() and pinned not in keep:
+        keep.append(pinned)
+for entry in entries:
+    if len(keep) >= keep_count:
+        break
+    if entry not in keep:
+        keep.append(entry)
+
+keep_set = set(keep)
+def read_text(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+protected_images = set(running_images)
+protected_basemaps = set()
+for d in keep:
+    img = read_text(d / ".container-image")
+    if img:
+        protected_images.add(img)
+        if img.startswith("sha256:"):
+            protected_images.add(img[7:])
+            protected_images.add(img[7:19])
+    bm = read_text(d / ".basemap-version")
+    if bm:
+        protected_basemaps.add(bm)
+
+removable_images = []
+for entry in entries:
+    if entry in keep_set:
+        continue
+    img = read_text(entry / ".container-image")
+    if img and img not in protected_images and img.removeprefix("sha256:") not in protected_images:
+        if img not in removable_images:
+            removable_images.append(img)
+    shutil.rmtree(entry, ignore_errors=True)
+
+# Prune unused basemap versions/<hash> (never touching cache/).
+versions_dir = asset_root / "versions"
+if versions_dir.is_dir() and protected_basemaps:
+    for item in versions_dir.iterdir():
+        if item.name in protected_basemaps:
+            continue
+        if item.is_dir() and (not item.name.startswith(".") or item.name.startswith(".building-")):
+            shutil.rmtree(item, ignore_errors=True)
+
+for img in removable_images:
+    print(img)
+PYTHON
+  ) || return 0
+  while IFS= read -r img; do
+    [[ -n "$img" ]] && podman rmi "$img" >/dev/null 2>&1 || true
+  done <<< "$remove_images"
+  podman container prune -f >/dev/null 2>&1 || true
+  podman image prune -f >/dev/null 2>&1 || true
+}
 git check-ref-format "refs/heads/$DEPLOY_BRANCH" >/dev/null
 repository="$DEPLOY_ROOT/repository.git"
 # Retain the existing read-only Git SSH identity without giving it Podman access.
@@ -23,6 +116,7 @@ revision=$(repo_git --git-dir="$repository" rev-parse "refs/remotes/origin/$DEPL
 previous=$(readlink -f "$DEPLOY_ROOT/current" || true)
 if valid_release "$previous" && [[ -f "$previous/.container-image" && "$(cat "$previous/.release-sha")" == "$revision" ]] && podman image exists "$(cat "$previous/.container-image")"; then
   publish_content "$(cat "$previous/.container-image")"
+  prune_old_releases || echo 'Post-upgrade cleanup had warnings; deployment remains active.' >&2
   echo "Already deployed: $revision"
   exit 0
 fi
@@ -102,4 +196,5 @@ switched=true
 "$DEPLOY_RESTART_HOOK"
 healthcheck "$revision"
 if valid_release "$previous"; then switch_link "$previous" previous; fi
+prune_old_releases || echo 'Post-upgrade cleanup had warnings; deployment remains active.' >&2
 echo "Deployed: $revision"

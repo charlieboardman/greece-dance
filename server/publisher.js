@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { loadContent } from "../lib/content.js";
@@ -7,7 +7,31 @@ import { syncDirectory } from "./state.js";
 // Mount this entire directory, not its current symlink. All generations contain
 // ordinary JSON/Markdown and remain immutable once published.
 export class PublishedContent {
-  constructor(directory) { this.directory = directory; this.cached = null; }
+  constructor(directory, { keepVersions = Number(process.env.KEEP_CONTENT_VERSIONS ?? 30) } = {}) {
+    this.directory = directory;
+    this.cached = null;
+    this.keepVersions = Number.isInteger(keepVersions) && keepVersions >= 0 ? keepVersions : 30;
+  }
+
+  async pruneVersions() {
+    try {
+      const target = await readlink(path.join(this.directory, "current"));
+      const currentName = path.basename(target);
+      const versionsDir = path.join(this.directory, "versions");
+      const entries = await readdir(versionsDir, { withFileTypes: true });
+      const prior = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name === currentName || entry.name.startsWith(".")) continue;
+        const full = path.join(versionsDir, entry.name);
+        const info = await stat(full);
+        prior.push({ full, mtimeMs: info.mtimeMs, name: entry.name });
+      }
+      prior.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+      for (const old of prior.slice(this.keepVersions)) {
+        await rm(old.full, { recursive: true, force: true });
+      }
+    } catch { /* Retention cleanup must never fail an already-published snapshot. */ }
+  }
 
   async snapshot() {
     const target = await readlink(path.join(this.directory, "current"));
@@ -29,8 +53,12 @@ export class PublishedContent {
       if (accepted.code !== 0) throw new Error("The saved commit is no longer on the canonical branch.");
     }
     const files = await source.files(revision);
-    try { if ((await this.snapshot()).revision === revision) return { revision }; }
-    catch (error) { if (error.code !== "ENOENT") throw error; }
+    try {
+      if ((await this.snapshot()).revision === revision) {
+        await this.pruneVersions();
+        return { revision };
+      }
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
     await mkdir(path.join(this.directory, "versions"), { recursive: true, mode: 0o700 });
     const staging = await mkdtemp(path.join(this.directory, ".staging-"));
     const pointer = path.join(this.directory, `.current-${randomUUID()}`);
@@ -54,6 +82,7 @@ export class PublishedContent {
       await rename(pointer, path.join(this.directory, "current"));
       await syncDirectory(this.directory);
       await this.snapshot();
+      await this.pruneVersions();
       return { revision };
     } finally {
       await rm(staging, { recursive: true, force: true });
