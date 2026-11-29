@@ -15,6 +15,8 @@ const WIKI_PLACE = /^(?:village|town|city|community|human settlement|settlement|
 // exclusions.
 const RESEARCH_AREA = [34, 19, 44.5, 45]; // south, west, north, east
 
+const roundCoord = n => Math.round(n * 1e5) / 1e5;
+
 export function inSearchArea(point) {
   if (!Number.isFinite(point?.latitude) || !Number.isFinite(point?.longitude)) return false;
   const [south, west, north, east] = RESEARCH_AREA;
@@ -324,7 +326,7 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
           id: `${e.id}:${point.latitude}:${point.longitude}`, entityId: e.id,
           name: rawEn, greek: rawEl, suggestedName, suggestedGreek,
           description, summary: "",
-          latitude: point.latitude, longitude: point.longitude, score, settlement: isPlace(e, SETTLEMENT_TYPES),
+          latitude: roundCoord(point.latitude), longitude: roundCoord(point.longitude), score, settlement: isPlace(e, SETTLEMENT_TYPES),
           hintText: [e.labels?.en?.value, e.labels?.el?.value, e.descriptions?.en?.value, e.descriptions?.el?.value, adminSearchText].filter(Boolean).join(" "),
           source: "Wikidata", url: `https://www.wikidata.org/wiki/${e.id}`
         });
@@ -429,7 +431,7 @@ export function createLocationLookup({ fetch: request = globalThis.fetch, now = 
         candidates.push({
           id: `${lang}:${p.pageid}`, entityId: p.pageprops?.wikibase_item || null,
           name: enName, greek: elName, suggestedName, suggestedGreek,
-          description, summary, latitude: point.lat, longitude: point.lon, score,
+          description, summary, latitude: roundCoord(point.lat), longitude: roundCoord(point.lon), score,
           settlement: entity ? isPlace(entity, SETTLEMENT_TYPES) : /^(village|town|city|community|human settlement|settlement|suburb|οικισμός|χωριό|πόλη)(?=\s|$)/iu.test(p.description || ""),
           hintText: [p.title, p.redirectTitle, enName, elName, description, summary].filter(Boolean).join(" "),
           source: lang === "el" ? "Greek Wikipedia" : "Wikipedia",

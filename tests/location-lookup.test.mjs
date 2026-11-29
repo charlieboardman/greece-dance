@@ -86,12 +86,14 @@ test("matching supports romanizations and qualifiers without matching arbitrary 
   assert.equal(nameScore("", ["Village"]), 0);
 });
 
-test("good Wikidata candidates carry their own Greek name, point and source; requests are cached", async () => {
-  const h = harness({ search: [{ id: "Q100", label: "Elatochori" }], entities: { Q100: place("Q100", "Elatochori") } });
+test("good Wikidata candidates carry their own Greek name, rounded coordinates and source; requests are cached", async () => {
+  const h = harness({ search: [{ id: "Q100", label: "Elatochori" }], entities: { Q100: place("Q100", "Elatochori", { points: [point(38.225000000001, 20.5166666666667)] }) } });
   const lookup = createLocationLookup(h);
   const result = await lookup(input);
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0].greek, "Ελατοχώρι");
+  assert.equal(result.candidates[0].latitude, 38.225);
+  assert.equal(result.candidates[0].longitude, 20.51667);
   assert.equal(result.candidates[0].source, "Wikidata");
   assert.equal(result.wikipediaSearched, false);
   const count = h.calls.length;

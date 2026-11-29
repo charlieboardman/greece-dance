@@ -123,14 +123,14 @@ export function createLookupMap(container) {
       instance.resize();
       const bounds = new ml.LngLatBounds();
       for (const c of candidates) bounds.extend([c.longitude, c.latitude]);
-      // Include nearby mapped anchors within 60 km of any candidate for geographic context.
+      // Include nearby mapped anchors within 120 km of any candidate for broader regional context.
       for (const v of nearbyVillages) {
-        if (candidates.some(c => distanceKm(c, v) <= 60)) bounds.extend([v.longitude, v.latitude]);
+        if (candidates.some(c => distanceKm(c, v) <= 120)) bounds.extend([v.longitude, v.latitude]);
       }
       if (candidates.length === 1 && bounds.getNorthEast().lng === bounds.getSouthWest().lng && bounds.getNorthEast().lat === bounds.getSouthWest().lat) {
-        instance.jumpTo({ center: [candidates[0].longitude, candidates[0].latitude], zoom: 11 });
+        instance.jumpTo({ center: [candidates[0].longitude, candidates[0].latitude], zoom: 7 });
       } else {
-        instance.fitBounds(bounds, { padding: 36, maxZoom: 12, duration: 0 });
+        instance.fitBounds(bounds, { padding: 40, maxZoom: 7.5, duration: 0 });
       }
       return true;
     },
@@ -139,7 +139,7 @@ export function createLookupMap(container) {
       if (!map || index < 0 || index >= currentCandidates.length) return;
       if (activeIndex !== index) setActive(index);
       const c = currentCandidates[index];
-      map.easeTo({ center: [c.longitude, c.latitude], zoom: Math.max(map.getZoom(), 11), duration: 300 });
+      map.easeTo({ center: [c.longitude, c.latitude], zoom: Math.max(map.getZoom(), 8.5), duration: 300 });
     },
 
     clear() {
