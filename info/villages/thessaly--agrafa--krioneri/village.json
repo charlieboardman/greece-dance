@@ -1,10 +1,10 @@
 {
   "names": {
-    "en": "Krioneri",
+    "en": "Kryoneri",
     "el": "Κρυονέρι"
   },
-  "latitude": 39.332,
-  "longitude": 21.686,
   "region": "thessaly",
-  "subregion": "agrafa"
+  "subregion": "agrafa",
+  "latitude": 39.332,
+  "longitude": 21.686
 }
